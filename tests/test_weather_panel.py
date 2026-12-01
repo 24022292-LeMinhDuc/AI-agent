@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -12,7 +12,13 @@ from streamlit.testing.v1 import AppTest
 
 import db
 import weather_panel
-from weather_api import WeatherAPIError, WeatherReading, WeatherSnapshot
+from weather_api import (
+    DailyWeatherReading,
+    HistoricalWeatherSnapshot,
+    WeatherAPIError,
+    WeatherReading,
+    WeatherSnapshot,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 11, 26, 3, 15, tzinfo=UTC)
@@ -38,8 +44,10 @@ def _snapshot(temperature_c: float = 27.0) -> WeatherSnapshot:
 def _clear_weather_cache():
     """Mỗi ca kiểm thử có bộ nhớ đệm riêng và dùng thời tiết mô phỏng."""
     weather_panel._cached_hourly_weather.clear()
+    weather_panel._cached_historical_weather.clear()
     yield
     weather_panel._cached_hourly_weather.clear()
+    weather_panel._cached_historical_weather.clear()
 
 
 def _set_test_location(app: AppTest, location: tuple[str, float, float]) -> None:
@@ -148,3 +156,65 @@ def test_hourly_refresh_keeps_only_matching_stale_weather_and_retries_after_five
     assert unknown is None
     assert error
     assert calls[-1] == OTHER_SITE[1:]
+
+
+def test_historical_weather_enrichment_fills_dataset_without_temperature(monkeypatch, tmp_path: Path) -> None:
+    """Cho phép bổ sung thời tiết lịch sử khi tệp công tơ thiếu cột nhiệt độ."""
+    historical_calls: list[tuple[float, float, str, str]] = []
+
+    def fake_historical(lat: float, lon: float, start_date: str, end_date: str) -> HistoricalWeatherSnapshot:
+        historical_calls.append((lat, lon, start_date, end_date))
+        days = pd.date_range(start_date, end_date)
+        return HistoricalWeatherSnapshot(
+            timezone="Asia/Ho_Chi_Minh",
+            latitude=lat,
+            longitude=lon,
+            fetched_at=NOW,
+            daily=tuple(
+                DailyWeatherReading(
+                    day=day.date(),
+                    temp_mean_c=27.0 + idx * 0.5,
+                    temp_min_c=24.0,
+                    temp_max_c=31.0,
+                    humidity_pct=72.0,
+                )
+                for idx, day in enumerate(days)
+            ),
+        )
+
+    monkeypatch.setattr(weather_panel, "fetch_historical_daily_weather", fake_historical)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "runs.db")
+
+    csv_content = (
+        "Ngay,San_luong_tan,Dien_chiller_kWh,Tong_dien_tieu_thu_kWh\n"
+        + "\n".join(
+            f"2026-06-{day:02d},{50 + day},{1000 + day * 40},{3000 + day * 50}"
+            for day in range(1, 11)
+        )
+    ).encode("utf-8")
+
+    app = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
+    app.file_uploader[0].set_value(("meter_only.csv", csv_content, "text/csv"))
+    app.run()
+    fingerprint = app.session_state["store"]["upload_fingerprint"]
+    app.button(key=f"confirm_{fingerprint}").click().run()
+    app.button(key="nav_2_Dashboard").click().run()
+
+    assert not app.exception
+    assert "temp_c" not in app.session_state["store"]["df"].columns
+    assert not historical_calls
+
+    app.button(key="weather_fetch_historical").click().run()
+    assert len(historical_calls) == 1
+    assert historical_calls[0][2:] == ("2026-06-01", "2026-06-10")
+
+    app.button(key="weather_apply_historical").click().run()
+    store = app.session_state["store"]
+    assert not app.exception
+    assert store["weather_source"] == "open-meteo-archive"
+    assert "temp_c" in store["df"].columns
+    assert "cdd" in store["df"].columns
+    assert store["df"]["temp_c"].iloc[0] == pytest.approx(27.0)
+    assert store["df"]["cdd"].iloc[0] == pytest.approx(3.0)
+    assert store["analysis_results"]["dashboard"]["result"]["summary"]["cdd_total"] > 0

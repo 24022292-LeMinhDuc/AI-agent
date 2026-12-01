@@ -14,7 +14,7 @@ from html import escape
 from io import BytesIO, TextIOWrapper
 from math import isfinite
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
@@ -46,8 +46,9 @@ from report import (
     render_markdown,
     render_report_json,
 )
-from tools import TOTAL_METER, submeter_columns, total_meter_columns
-from weather_panel import show_hourly_weather
+from tools import TOTAL_METER, reporting_timestamps, submeter_columns, total_meter_columns
+from project_config import load_config
+from weather_panel import show_weather_panel
 
 CATEGORY_LABELS = {
     "kwh_production": "Điện sản xuất",
@@ -152,23 +153,6 @@ def _page_heading(title: str, description: str, *, entry: bool = False) -> None:
     )
 
 
-def _load_config() -> dict[str, Any]:
-    """Đọc cấu hình local của ứng dụng."""
-    config_path = Path(__file__).with_name("config.yaml")
-    with config_path.open("r", encoding="utf-8") as config_file:
-        config = yaml.safe_load(config_file)
-    if not isinstance(config, dict):
-        raise TypeError("config.yaml phải chứa bảng cấu hình.")
-    if type(config.get("cdd_base_temp_c")) not in (int, float):
-        raise TypeError("Cần nhiệt độ cơ sở CDD dạng số trong config.yaml.")
-    if not isfinite(config["cdd_base_temp_c"]):
-        raise ValueError("Nhiệt độ cơ sở CDD phải hữu hạn.")
-    threshold = config.get("seu_threshold", 0.8)
-    if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
-        raise ValueError("Ngưỡng SEU phải từ 0 đến 1.")
-    return config
-
-
 def _read_upload_bytes(
     filename: str, content: bytes, sheet: str | int = 0
 ) -> pd.DataFrame:
@@ -217,6 +201,10 @@ def _invalidate_analysis_state(store: dict[str, Any]) -> None:
         "pending_question",
         "decision_scope_id",
         "_derived_cache",
+        "weather_source",
+        "weather_preview",
+        "weather_preview_range",
+        "weather_applied_stats",
     ):
         store.pop(key, None)
     store["mapping_confirmed"] = False
@@ -227,6 +215,10 @@ def _invalidate_analysis_state(store: dict[str, Any]) -> None:
 def _invalidate_sheet_state(store: dict[str, Any]) -> None:
     """Xóa bản nháp ánh xạ và kết quả thuộc bảng nguồn trước đó."""
     _invalidate_analysis_state(store)
+    if fingerprint := store.get("upload_fingerprint"):
+        prefix = f"unit_{fingerprint}_{store.get('upload_sheet')}_"
+        for state_key in [key for key in st.session_state if str(key).startswith(prefix)]:
+            st.session_state.pop(state_key, None)
     for key in ("raw_df", "mapping", "mapping_seed", "draft_unit_factors", "upload_error"):
         store.pop(key, None)
     store["mapping_revision"] = int(store.get("mapping_revision", 0)) + 1
@@ -235,6 +227,10 @@ def _invalidate_sheet_state(store: dict[str, Any]) -> None:
 def _invalidate_dataset_state(store: dict[str, Any]) -> None:
     """Xóa tệp nguồn và mọi kết quả liên quan."""
     _invalidate_sheet_state(store)
+    if fingerprint := store.get("upload_fingerprint"):
+        prefix = f"unit_{fingerprint}_"
+        for state_key in [key for key in st.session_state if str(key).startswith(prefix)]:
+            st.session_state.pop(state_key, None)
     for key in (
         "filename",
         "upload_size_bytes",
@@ -276,7 +272,7 @@ def _decision_scope_id(store: dict[str, Any]) -> str:
         "tariff": config.get("tariff_vnd_per_kwh"),
         "emission_factor": config.get("emission_factor_kg_per_kwh"),
     }
-    encoded = json.dumps(scope, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    encoded = json.dumps(scope, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -310,13 +306,13 @@ def _session_cached(
 
 
 def _build_dashboard_figure(aggregated: pd.DataFrame, kwh_cols: list[str]) -> go.Figure:
-    """Dựng biểu đồ tổng điện, nhiệt độ và sản lượng."""
+    """Dựng biểu đồ tổng điện, sản lượng và nhiệt độ ngoài trời."""
     panels = [("energy", "Điện năng tiêu thụ")]
-    if "temp_c" in aggregated.columns and aggregated["temp_c"].notna().any():
-        panels.append(("temperature", "Nhiệt độ ngoài trời từ tệp"))
     if "production_t" in aggregated.columns and aggregated["production_t"].notna().any():
         panels.append(("production", "Sản lượng"))
-    panel_weights = {"energy": 0.55, "temperature": 0.22, "production": 0.23}
+    if "temp_c" in aggregated.columns and aggregated["temp_c"].notna().any():
+        panels.append(("temperature", "Nhiệt độ ngoài trời (°C)"))
+    panel_weights = {"energy": 0.6, "production": 0.2, "temperature": 0.2}
     heights = [panel_weights[name] for name, _ in panels]
     normalized_heights = [weight / sum(heights) for weight in heights]
     figure = make_subplots(
@@ -350,19 +346,6 @@ def _build_dashboard_figure(aggregated: pd.DataFrame, kwh_cols: list[str]) -> go
         col=1,
     )
     panel_rows = {name: index for index, (name, _) in enumerate(panels, start=1)}
-    if "temperature" in panel_rows:
-        figure.add_trace(
-            go.Scatter(
-                x=aggregated["timestamp"],
-                y=aggregated["temp_c"],
-                name="Nhiệt độ (°C)",
-                mode="lines",
-                line={"color": "#b96c25"},
-            ),
-            row=panel_rows["temperature"],
-            col=1,
-        )
-        figure.update_yaxes(title_text="°C", row=panel_rows["temperature"], col=1)
     if "production" in panel_rows:
         figure.add_trace(
             go.Scatter(
@@ -376,6 +359,19 @@ def _build_dashboard_figure(aggregated: pd.DataFrame, kwh_cols: list[str]) -> go
             col=1,
         )
         figure.update_yaxes(title_text="Tấn", row=panel_rows["production"], col=1)
+    if "temperature" in panel_rows:
+        figure.add_trace(
+            go.Scatter(
+                x=aggregated["timestamp"],
+                y=aggregated["temp_c"],
+                name="Nhiệt độ (°C)",
+                mode="lines",
+                line={"color": "#d97736", "width": 2},
+            ),
+            row=panel_rows["temperature"],
+            col=1,
+        )
+        figure.update_yaxes(title_text="°C", row=panel_rows["temperature"], col=1)
     figure.update_layout(
         height=330 + 135 * (len(panels) - 1),
         barmode="stack",
@@ -463,7 +459,7 @@ def _show_interval_quality(quality: dict[str, int]) -> None:
 
 
 def _show_dashboard(store: dict[str, Any]) -> None:
-    """Hiển thị xu hướng điện, nhiệt độ và sản lượng."""
+    """Hiển thị xu hướng điện và sản lượng."""
     if not _show_mapping_guide(store):
         return
 
@@ -530,9 +526,11 @@ def _show_dashboard(store: dict[str, Any]) -> None:
         "start_date": start_date.isoformat(),
         "end_date": end_date.isoformat(),
     }
+    cdd_base = store["config"].get("cdd_base_temp_c", 24.0)
+    hdd_base = store["config"].get("hdd_base_temp_c", DEFAULT_HDD_BASE_TEMP_C)
     dashboard_response = _session_cached(
         store,
-        ("dashboard_result", data_key, level, args["start_date"], args["end_date"]),
+        ("dashboard_result", data_key, level, args["start_date"], args["end_date"], cdd_base, hdd_base),
         lambda: run_tool("dashboard_data", args, store),
     )
     if "run_id" not in dashboard_response:
@@ -553,8 +551,6 @@ def _show_dashboard(store: dict[str, Any]) -> None:
         kpis.append(("Sản lượng (tấn)", _format_value(summary["production_tons"])))
     if summary.get("kwh_per_ton") is not None:
         kpis.append(("Suất tiêu hao (kWh/tấn)", _format_value(summary["kwh_per_ton"])))
-    if summary.get("average_temp_c") is not None:
-        kpis.append(("Nhiệt độ trung bình (°C)", _format_value(summary["average_temp_c"])))
     if not kpis:
         st.info("Khoảng ngày đã chọn chưa có giá trị cho các KPI tổng quan.")
     else:
@@ -576,6 +572,23 @@ def _show_dashboard(store: dict[str, Any]) -> None:
         f"Khoảng {start_date:%Y-%m-%d} đến {end_date:%Y-%m-%d} · "
         f"run_id {dashboard_response['run_id']} · chỉ số tính từ dataset đã xác nhận."
     )
+    if summary.get("average_temp_c") is not None:
+        weather_parts = [f"Nhiệt độ TB **{_format_value(summary['average_temp_c'], 1)} °C**"]
+        if summary.get("min_temp_c") is not None and summary.get("max_temp_c") is not None:
+            weather_parts.append(
+                f"({_format_value(summary['min_temp_c'], 1)}–{_format_value(summary['max_temp_c'], 1)} °C)"
+            )
+        if summary.get("cdd_total") is not None:
+            weather_parts.append(
+                f"CDD ({_format_value(summary.get('cdd_base_temp_c'), 1)} °C): **{_format_value(summary['cdd_total'], 1)}**"
+            )
+        if summary.get("hdd_total") is not None:
+            weather_parts.append(
+                f"HDD ({_format_value(summary.get('hdd_base_temp_c'), 1)} °C): **{_format_value(summary['hdd_total'], 1)}**"
+            )
+        if summary.get("average_humidity_pct") is not None:
+            weather_parts.append(f"Độ ẩm TB **{_format_value(summary['average_humidity_pct'], 0)}%**")
+        st.caption(" · ".join(weather_parts))
     if summary.get("total_source") == "metered_total":
         st.caption("Điện tổng lấy từ cột công tơ tổng. Biểu đồ cột thể hiện các phụ tải.")
     elif summary.get("total_source") == "submeter_sum":
@@ -727,8 +740,8 @@ def _show_dashboard(store: dict[str, Any]) -> None:
             if note := comparison.get("comparison_note"):
                 st.caption(note)
             st.write(
-                f"Nhiệt độ trung bình: {_format_value(comparison.get('temperature_difference_c'))} °C · "
                 f"Sản lượng: {_format_value(comparison.get('production_difference_t'))} tấn · "
+                f"Nhiệt độ TB: {_format_value(comparison.get('temperature_difference_c'), 1)} °C · "
                 "Hạng mục có chênh lệch điện tăng lớn nhất "
                 f"{CATEGORY_LABELS.get(comparison.get('main_driver'), comparison.get('main_driver') or '—')}"
             )
@@ -770,7 +783,7 @@ def _show_audit_tool(
     store: dict[str, Any], tool: str, title: str, render: Callable[[dict], None], question: str,
 ) -> None:
     source = store.get("measured_df", store["df"])
-    config_key = json.dumps(store["config"], sort_keys=True, ensure_ascii=False)
+    config_key = json.dumps(store["config"], sort_keys=True, ensure_ascii=False, default=str)
     key = (tool, store["run_scope_id"], id(source), config_key)
     response = _session_cached(store, key, lambda: run_tool(tool, {}, store))
     result = response.get("result", {})
@@ -1082,9 +1095,9 @@ def _show_baseline_result(store: dict[str, Any], response: dict[str, Any]) -> No
     if check:
         left, middle, right = st.columns(3)
         status = "Đạt" if check["passed"] else "Không đạt"
-        color = "green" if check["passed"] else "red"
+        badge_color: Literal["green", "red"] = "green" if check["passed"] else "red"
         period_label = "ngày" if check["granularity"] == "daily" else "tháng"
-        left.badge(f"ASHRAE 14 · {status} theo {period_label}", color=color)
+        left.badge(f"ASHRAE 14 · {status} theo {period_label}", color=badge_color)
         fsu = uncertainty.get("fsu_90_pct")
         middle.metric("FSU (90%)", f"{_format_value(fsu)}%" if fsu is not None else "—", border=True)
         if fsu is not None:
@@ -1256,16 +1269,25 @@ def _edit_baseline_adjustments(scope: str, filters: dict[str, Any]) -> list[dict
             },
         ).dropna(how="all")
         filters["nra_draft"] = edited.to_dict("records")
-        if edited.isna().any(axis=None) or edited["reason"].str.strip().eq("").any():
+        reasons = edited["reason"].astype("string")
+        if edited.isna().any(axis=None) or reasons.str.strip().eq("").any():
             st.warning("Điền đủ hai ngày, mức kWh/ngày và lý do cho mỗi dòng NRA.")
             return None
-        return [
-            {
-                "start_date": row.start_date.date().isoformat(), "end_date": row.end_date.date().isoformat(),
-                "delta_kwh_per_day": float(row.delta_kwh_per_day), "reason": row.reason.strip(),
-            }
-            for row in edited.itertuples(index=False)
-        ]
+        rows: list[dict[str, Any]] = []
+        for row in edited.itertuples(index=False):
+            delta = float(row.delta_kwh_per_day)
+            if not isfinite(delta):
+                st.warning("Mức điều chỉnh NRA (kWh/ngày) phải là số hữu hạn.")
+                return None
+            rows.append(
+                {
+                    "start_date": pd.Timestamp(row.start_date).date().isoformat(),
+                    "end_date": pd.Timestamp(row.end_date).date().isoformat(),
+                    "delta_kwh_per_day": delta,
+                    "reason": str(row.reason).strip(),
+                }
+            )
+        return rows
 
 
 def _show_energy_baseline(store: dict[str, Any]) -> None:
@@ -1293,9 +1315,16 @@ def _show_energy_baseline(store: dict[str, Any]) -> None:
         if not drivers and not has_temperature:
             st.info("Cần nhiệt độ hoặc biến điều chỉnh thay đổi theo ngày, chẳng hạn sản lượng hay giờ vận hành.")
             return
-        first = df["timestamp"].min().date()
-        last = df["timestamp"].max().date()
-        if pd.isna(first) or first == last:
+        if "timestamp" not in df.columns:
+            st.info("Đường cơ sở điện cần cột thời gian để chọn kỳ cơ sở và kỳ báo cáo.")
+            return
+        valid_timestamps = reporting_timestamps(df["timestamp"]).dropna()
+        if valid_timestamps.empty:
+            st.info("Cần dữ liệu nhiều ngày để chọn kỳ cơ sở và kỳ báo cáo.")
+            return
+        first = valid_timestamps.min().date()
+        last = valid_timestamps.max().date()
+        if first == last:
             st.info("Cần dữ liệu nhiều ngày để chọn kỳ cơ sở và kỳ báo cáo.")
             return
 
@@ -1340,12 +1369,17 @@ def _show_energy_baseline(store: dict[str, Any]) -> None:
             drivers = [driver for driver in drivers if driver not in ("cdd", "hdd")]
             st.caption("Mô hình Change-Point tự dùng nhiệt độ ngoài trời. Có thể thêm biến vận hành.")
         preferred = [driver for driver in ("production_t", "cdd") if driver in drivers]
+        driver_key = f"baseline_drivers_{scope}"
+        if driver_key in st.session_state and isinstance(st.session_state[driver_key], list):
+            st.session_state[driver_key] = [
+                driver for driver in st.session_state[driver_key] if driver in drivers
+            ]
         selection = st.multiselect(
             "Biến điều chỉnh đường cơ sở",
             drivers,
             default=[driver for driver in filters.get("drivers", preferred or drivers[:1]) if driver in drivers],
             format_func=BASELINE_DRIVER_LABELS.__getitem__,
-            key=f"baseline_drivers_{scope}",
+            key=driver_key,
         )
         if energy_col == "kwh_total":
             if uses_total_meter:
@@ -1468,7 +1502,7 @@ def _show_opportunities(store: dict[str, Any]) -> None:
                     "tCO₂/năm": item.get("co2_tonnes"),
                     "ROI (%)": item.get("roi_pct"),
                     "Hoàn vốn (tháng)": item.get("payback_months"),
-                    "Quyết định": status_labels.get(decisions.get(str(item["name"])), "Chờ duyệt"),
+                    "Quyết định": status_labels.get(decisions.get(str(item["name"])) or "", "Chờ duyệt"),
                 }
                 for item in opportunities
             ]
@@ -1489,7 +1523,7 @@ def _show_opportunities(store: dict[str, Any]) -> None:
     for index, item in enumerate(opportunities):
         name = str(item["name"])
         status = decisions.get(name)
-        with st.expander(f"{name} · {status_labels.get(status, 'Chờ duyệt')}"):
+        with st.expander(f"{name} · {status_labels.get(status or '', 'Chờ duyệt')}"):
             applies_to = str(item.get("applies_to", ""))
             st.caption(
                 f"Căn cứ {CATEGORY_LABELS.get(applies_to, applies_to)} · "
@@ -1769,7 +1803,7 @@ def _show_data_page(store: dict[str, Any]) -> None:
     has_data = isinstance(raw_df, pd.DataFrame)
     current_step = 3 if store.get("mapping_confirmed") else 2 if has_data else 1
     _render_data_steps(current_step)
-    if not has_data:
+    if not isinstance(raw_df, pd.DataFrame):
         return
 
     file_size_kib = float(store.get("upload_size_bytes", 0)) / 1024
@@ -1843,10 +1877,10 @@ def _show_data_page(store: dict[str, Any]) -> None:
                 f"unit_{store['upload_fingerprint']}_{store.get('upload_sheet')}_"
                 f"{warning['column']}"
             )
+            st.session_state.setdefault(unit_key, warning["column"] in saved_factors)
             confirmed_unit = st.checkbox(
                 f"Xác nhận {warning['column']} là {warning['unit']} và đổi sang kWh (×{warning['factor']:g})",
                 key=unit_key,
-                value=unit_key not in st.session_state and warning["column"] in saved_factors,
             )
             if confirmed_unit:
                 unit_factors[warning["column"]] = warning["factor"]
@@ -2003,7 +2037,10 @@ def _show_report_export(store: dict[str, Any]) -> None:
                 st.error(f"Không thể tạo báo cáo: {exc}")
 
         if report_export := store.get("report_export"):
-            current = db.latest_decisions(store["decision_scope_id"])
+            decision_scope = store.get("decision_scope_id") or (
+                _decision_scope_id(store) if store.get("upload_fingerprint") else store.get("run_scope_id", "")
+            )
+            current = db.latest_decisions(decision_scope)
             snapshot = report_export.get("decisions")
             if snapshot is None or any(current.get(name) != status for name, status in snapshot.items()):
                 store.pop("report_export")
@@ -2058,7 +2095,7 @@ def main() -> None:
     store: dict[str, Any] = st.session_state.setdefault("store", {})
     if not isinstance(store.get("config"), dict):
         try:
-            store["config"] = _load_config()
+            store["config"] = load_config()
         except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
             st.error(f"Không thể nạp cấu hình ứng dụng: {exc}")
             return
@@ -2076,8 +2113,8 @@ def main() -> None:
             _show_data_page(store)
         elif current_page == "Dashboard":
             _page_heading("Dashboard năng lượng", "Theo dõi điện năng, nhiệt độ và sản lượng trong kỳ đã chọn.")
-            show_hourly_weather(store["config"].get("weather"))
             _show_dashboard(store)
+            show_weather_panel(store, store["config"].get("weather"))
         elif current_page == "SEU & EnPI":
             _page_heading("Hiệu suất năng lượng", "Xác định hạng mục tiêu thụ đáng kể, theo dõi EnPI và lập đường cơ sở.")
             _show_energy_baseline(store)

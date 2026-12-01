@@ -1,4 +1,4 @@
-# Các giá trị cấu hình dưới đây là giả định mẫu, cần được kiểm chứng.
+# Bộ tham số chạy mẫu. Thay giá điện và giả định đầu tư theo hợp đồng của cơ sở.
 tariff_vnd_per_kwh: {peak: 3151, normal: 1738, off_peak: 1146} # VNĐ/kWh, thay theo hợp đồng
 power_factor_penalty: {min_pf: 0.90, demand_charge_vnd_per_kw: 0}
 # IPCC 2006, Vol. 2, bảng 1.2 và 2.2. CO₂ trực tiếp khi đốt, gồm CO₂ sinh học.
@@ -11,10 +11,11 @@ fuel_properties:
   cng: {ncv_gj_per_kg: 0.0480, co2_kg_per_gj: 56.1}
 default_boiler_fuel: biomass
 steam_enthalpy_gj_per_t: 2.76 # Giả định nhiệt hữu ích mỗi tấn hơi, hiệu chỉnh theo nước cấp
-emission_factor_kg_per_kwh: null # TODO: xác minh hệ số phát thải phù hợp; GIẢ ĐỊNH - cần kiểm chứng
-cdd_base_temp_c: 24 # GIẢ ĐỊNH - cần kiểm chứng
-hdd_base_temp_c: 18 # GIẢ ĐỊNH - xác nhận theo công trình
-seu_threshold: 0.8 # GIẢ ĐỊNH - cần kiểm chứng
+# Lưới điện Việt Nam 2023, công văn 1726/BĐKH-PTCBT ngày 03/12/2024.
+emission_factor_kg_per_kwh: &grid_ef_2023 0.6592  # kg CO₂/kWh, cùng trị số với t CO₂/MWh
+cdd_base_temp_c: 24  # Điểm cân bằng làm mát của bộ sinh mẫu nhà máy
+hdd_base_temp_c: 18  # Nhiệt độ tham chiếu sưởi của mô hình mẫu (°C)
+seu_threshold: 0.8  # Chọn các phụ tải đến khi đạt 80% năng lượng tích lũy
 
 # Ngưỡng kiểm tra mô hình của dự án. Ngưỡng ngày do dự án chọn.
 mv_standards:
@@ -28,7 +29,7 @@ mv_standards:
   max_vif: 5.0
   confidence_level: 0.90
 
-# Điền tọa độ để theo dõi địa điểm này khi mở Dashboard.
+# Điền tọa độ để theo dõi địa điểm này khi mở Dashboard (tùy chọn).
 weather:
   location_name: ""
   latitude: null
@@ -40,32 +41,23 @@ financial_assumptions:
   default_lifetime_years: 10  # Default project lifetime in years
   default_opex_pct_of_capex: 0.02  # OPEX as % of CAPEX per year
 
+# Kịch bản đầu tư mẫu. Tuổi thọ và OPEX kế thừa financial_assumptions.
 opportunities:
-  - name: Tối ưu hệ thống chiller # GIẢ ĐỊNH - cần kiểm chứng
-    applies_to: kwh_chiller # GIẢ ĐỊNH - cần kiểm chứng
-    saving_pct: 0.10 # GIẢ ĐỊNH - cần kiểm chứng
-    capex_vnd: 100000000 # GIẢ ĐỊNH - cần kiểm chứng
-    # Optional financial overrides per opportunity
-    lifetime_years: null
-    annual_opex_vnd: null
-    energy_carrier: null  # "electricity" or "fuel"
-  - name: Tối ưu hệ thống khí nén # GIẢ ĐỊNH - cần kiểm chứng
-    applies_to: kwh_compressed_air # GIẢ ĐỊNH - cần kiểm chứng
-    saving_pct: 0.08 # GIẢ ĐỊNH - cần kiểm chứng
-    capex_vnd: 50000000 # GIẢ ĐỊNH - cần kiểm chứng
-    lifetime_years: null
-    annual_opex_vnd: null
-    energy_carrier: null
-  - name: Nâng cấp hệ thống chiếu sáng # GIẢ ĐỊNH - cần kiểm chứng
-    applies_to: kwh_lighting # GIẢ ĐỊNH - cần kiểm chứng
-    saving_pct: 0.12 # GIẢ ĐỊNH - cần kiểm chứng
-    capex_vnd: 30000000 # GIẢ ĐỊNH - cần kiểm chứng
-    lifetime_years: null
-    annual_opex_vnd: null
-    energy_carrier: null
+  - name: Tối ưu hệ thống chiller
+    applies_to: kwh_chiller
+    saving_pct: 0.10
+    capex_vnd: 100000000
+  - name: Tối ưu hệ thống khí nén
+    applies_to: kwh_compressed_air
+    saving_pct: 0.08
+    capex_vnd: 50000000
+  - name: Nâng cấp hệ thống chiếu sáng
+    applies_to: kwh_lighting
+    saving_pct: 0.12
+    capex_vnd: 30000000
 
 ghg_assumptions:
-  default_grid_ef_kgco2e_per_kwh: 0.6592  # Source: IPCC 2022 default for Vietnam grid
+  default_grid_ef_kgco2e_per_kwh: *grid_ef_2023
   renewable_electricity_share_pct: 0.0
   irec_kwh: 0.0
 

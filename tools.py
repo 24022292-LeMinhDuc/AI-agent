@@ -7,10 +7,13 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from math import isfinite
+from typing import Any
 
 import numpy as np
 import pandas as pd
 from scipy.optimize import brentq
+
+from project_config import config_number
 
 REPORTING_TIMEZONE = "Asia/Ho_Chi_Minh"
 TOTAL_METER = "kwh_total"
@@ -543,6 +546,12 @@ def _tariff_periods(df: pd.DataFrame) -> pd.Series:
     return labels.map(normalize_label, na_action="ignore").map(_PERIOD_NAMES)
 
 
+def _valid_rate(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value) or value < 0:
+        return None
+    return float(value)
+
+
 def _row_prices(periods: pd.Series, tariff) -> pd.Series:
     if isinstance(tariff, Mapping):
         rates = periods.map(tariff)
@@ -569,20 +578,28 @@ def tariff_and_power_quality_analysis(df: pd.DataFrame, config: Mapping) -> dict
     costs = total * rates
     known = total.notna() & periods.notna()
     unknown = total.notna() & periods.isna()
-    breakdown = []
+    has_known = bool(known.any())
+    breakdown: list[dict[str, Any]] = []
     for period in ("peak", "normal", "off_peak"):
         mask = known & periods.eq(period)
-        price = tariff.get(period) if isinstance(tariff, Mapping) else tariff
-        kwh = float(total[mask].sum()) if known.any() else None
+        raw_price = tariff.get(period) if isinstance(tariff, Mapping) else tariff
+        price = _valid_rate(raw_price)
+        kwh = float(total[mask].sum()) if has_known else None
         breakdown.append({"period": period, "rows": int(mask.sum()), "kwh": kwh, "rate_vnd_per_kwh": price,
-                          "cost_vnd": kwh * price if kwh is not None and price is not None and price >= 0 else None})
+                          "cost_vnd": kwh * price if kwh is not None and price is not None else None})
     priced = _optional_number(costs.sum(min_count=1))
     estimated = None if (total.gt(0) & rates.isna()).any() else priced
-    peak_kwh = breakdown[0]["kwh"]
-    peak_share = 100 * peak_kwh / total.sum() if known.any() and not total[unknown].sum() and total.sum() > 0 else None
-    peak_rate, off_rate = breakdown[0]["rate_vnd_per_kwh"], breakdown[2]["rate_vnd_per_kwh"]
+    peak_kwh_raw = breakdown[0]["kwh"]
+    peak_kwh = float(peak_kwh_raw) if isinstance(peak_kwh_raw, (int, float)) else None
+    peak_share = (
+        100 * peak_kwh / total.sum()
+        if peak_kwh is not None and not total[unknown].sum() and total.sum() > 0
+        else None
+    )
+    peak_rate = _valid_rate(breakdown[0]["rate_vnd_per_kwh"])
+    off_rate = _valid_rate(breakdown[2]["rate_vnd_per_kwh"])
     shift = None
-    if peak_share is not None and peak_rate is not None and off_rate is not None:
+    if peak_share is not None and peak_kwh is not None and peak_rate is not None and off_rate is not None:
         shift = .10 * peak_kwh * max(0., peak_rate - off_rate)
 
     profile = pd.DataFrame({"month": times.dt.strftime("%Y-%m").fillna("Toàn bộ"), "period": periods, "kwh": total})
@@ -682,11 +699,12 @@ def dataset_summary(
     energy_totals = energy.sum(min_count=1)
     total_columns = total_meter_columns(intervals, kwh_cols)
     row_total = _row_energy_total(energy[total_columns])
-    production = (
-        finite_readings(observed["production_t"]).sum(min_count=1)
+    production_readings = (
+        finite_readings(observed["production_t"])
         if "production_t" in observed.columns
-        else float("nan")
+        else pd.Series(float("nan"), index=observed.index)
     )
+    production = production_readings.where(production_readings.ge(0)).sum(min_count=1)
     temperature = (
         finite_readings(observed["temp_c"]).mean()
         if "temp_c" in observed.columns
@@ -718,6 +736,291 @@ def dataset_summary(
     }
 
 
+def _valid_temperatures(values: pd.Series) -> pd.Series:
+    """Chuẩn hóa nhiệt độ ngoài trời (°C) trong phạm vi vật lý."""
+    temps = finite_readings(values)
+    return temps.where(temps.between(-100, 70))
+
+
+def _valid_humidities(values: pd.Series) -> pd.Series:
+    """Chuẩn hóa độ ẩm tương đối (%) trong phạm vi 0–100."""
+    humidity = finite_readings(values)
+    return humidity.where(humidity.between(0, 100))
+
+
+def degree_days_summary(
+    df: pd.DataFrame,
+    *,
+    cdd_base_temp_c: float = 24.0,
+    hdd_base_temp_c: float = 18.0,
+) -> dict[str, object]:
+    """Tính tổng hợp nhiệt độ, độ ẩm và ngày độ CDD/HDD theo ngày lịch."""
+    cdd_base = config_number(cdd_base_temp_c, "cdd_base_temp_c")
+    hdd_base = config_number(hdd_base_temp_c, "hdd_base_temp_c")
+    total_days = (
+        int(reporting_timestamps(df["timestamp"]).dropna().dt.normalize().nunique())
+        if "timestamp" in df.columns
+        else len(df)
+    )
+    empty_result: dict[str, object] = {
+        "cdd_base_temp_c": cdd_base,
+        "hdd_base_temp_c": hdd_base,
+        "total_days": total_days,
+        "temp_days": 0,
+        "average_temp_c": None,
+        "min_temp_c": None,
+        "max_temp_c": None,
+        "cdd_total": None,
+        "hdd_total": None,
+        "average_humidity_pct": None,
+    }
+    if df.empty or "temp_c" not in df.columns:
+        return empty_result
+
+    temps = _valid_temperatures(df["temp_c"])
+    if "timestamp" in df.columns:
+        days = reporting_timestamps(df["timestamp"]).dt.normalize()
+        valid_mask = days.notna() & temps.notna()
+        daily_temp = temps.loc[valid_mask].groupby(days.loc[valid_mask]).mean()
+    else:
+        daily_temp = temps.dropna()
+
+    humidity_mean: float | None = None
+    if "outdoor_humidity_pct" in df.columns:
+        humidities = _valid_humidities(df["outdoor_humidity_pct"])
+        if "timestamp" in df.columns:
+            days = reporting_timestamps(df["timestamp"]).dt.normalize()
+            valid_h = days.notna() & humidities.notna()
+            daily_h = humidities.loc[valid_h].groupby(days.loc[valid_h]).mean()
+        else:
+            daily_h = humidities.dropna()
+        if not daily_h.empty:
+            humidity_mean = float(daily_h.mean())
+
+    if daily_temp.empty:
+        return {**empty_result, "average_humidity_pct": humidity_mean}
+
+    cdd_series = (daily_temp - cdd_base).clip(lower=0.0)
+    hdd_series = (hdd_base - daily_temp).clip(lower=0.0)
+    return {
+        "cdd_base_temp_c": cdd_base,
+        "hdd_base_temp_c": hdd_base,
+        "total_days": total_days,
+        "temp_days": int(len(daily_temp)),
+        "average_temp_c": float(daily_temp.mean()),
+        "min_temp_c": float(daily_temp.min()),
+        "max_temp_c": float(daily_temp.max()),
+        "cdd_total": float(cdd_series.sum()),
+        "hdd_total": float(hdd_series.sum()),
+        "average_humidity_pct": humidity_mean,
+    }
+
+
+def _linear_correlation(x: np.ndarray, y: np.ndarray) -> tuple[float | None, float | None, float | None]:
+    """Tính hệ số tương quan Pearson r, R² và độ dốc OLS cho cặp chuỗi ngày."""
+    if len(x) < 3:
+        return None, None, None
+    x_centered = x - x.mean()
+    y_centered = y - y.mean()
+    ss_x = float(x_centered @ x_centered)
+    ss_y = float(y_centered @ y_centered)
+    if ss_x <= 0 or ss_y <= 0:
+        return None, None, None
+    slope = float((x_centered @ y_centered) / ss_x)
+    r = float((x_centered @ y_centered) / np.sqrt(ss_x * ss_y))
+    r = max(-1.0, min(1.0, r))
+    return r, r * r, slope
+
+
+def weather_sensitivity_analysis(
+    df: pd.DataFrame,
+    kwh_cols: Sequence[str],
+    *,
+    cdd_base_temp_c: float = 24.0,
+    hdd_base_temp_c: float = 18.0,
+) -> dict[str, object]:
+    """Đánh giá mức độ phụ thuộc thời tiết và gợi ý mô hình đường cơ sở ASHRAE 14."""
+    cdd_base = config_number(cdd_base_temp_c, "cdd_base_temp_c")
+    hdd_base = config_number(hdd_base_temp_c, "hdd_base_temp_c")
+    resolved, _ = resolve_measurement_rows(df)
+    summary = degree_days_summary(
+        resolved, cdd_base_temp_c=cdd_base, hdd_base_temp_c=hdd_base
+    )
+    base_result: dict[str, object] = {
+        **summary,
+        "paired_days": 0,
+        "r_temp": None,
+        "r2_temp": None,
+        "slope_kwh_per_c": None,
+        "r_cdd": None,
+        "r2_cdd": None,
+        "slope_kwh_per_cdd": None,
+        "r_hdd": None,
+        "r2_hdd": None,
+        "slope_kwh_per_hdd": None,
+        "chiller_r_temp": None,
+        "chiller_r2_temp": None,
+        "regime": "insufficient_data",
+        "recommended_baseline_model": "ols",
+        "daily_points": [],
+    }
+    if resolved.empty or "timestamp" not in resolved.columns or "temp_c" not in resolved.columns:
+        return base_result
+    meters = [col for col in kwh_cols if col in resolved.columns]
+    if not meters:
+        return base_result
+
+    days = reporting_timestamps(resolved["timestamp"]).dt.normalize()
+    total_cols = total_meter_columns(resolved, meters)
+    energy = _energy_readings(resolved, meters)
+    daily_kwh = _row_energy_total(energy[total_cols]).groupby(days).sum(min_count=1)
+    daily_temp = _valid_temperatures(resolved["temp_c"]).groupby(days).mean()
+
+    paired = pd.DataFrame({"kwh_total": daily_kwh, "temp_c": daily_temp}).dropna()
+    paired = paired.loc[paired["kwh_total"].ge(0)]
+    if "kwh_chiller" in energy.columns:
+        paired["kwh_chiller"] = energy["kwh_chiller"].groupby(days).sum(min_count=1).reindex(paired.index)
+
+    if paired.empty:
+        return base_result
+
+    paired["cdd"] = (paired["temp_c"] - cdd_base).clip(lower=0.0)
+    paired["hdd"] = (hdd_base - paired["temp_c"]).clip(lower=0.0)
+    paired = paired.sort_index()
+
+    y_kwh = paired["kwh_total"].to_numpy(dtype=float)
+    x_temp = paired["temp_c"].to_numpy(dtype=float)
+    x_cdd = paired["cdd"].to_numpy(dtype=float)
+    x_hdd = paired["hdd"].to_numpy(dtype=float)
+
+    r_temp, r2_temp, slope_temp = _linear_correlation(x_temp, y_kwh)
+    r_cdd, r2_cdd, slope_cdd = _linear_correlation(x_cdd, y_kwh)
+    r_hdd, r2_hdd, slope_hdd = _linear_correlation(x_hdd, y_kwh)
+
+    chiller_r: float | None = None
+    chiller_r2: float | None = None
+    if "kwh_chiller" in paired.columns:
+        chiller_valid = paired[["temp_c", "kwh_chiller"]].dropna()
+        chiller_r, chiller_r2, _ = _linear_correlation(
+            chiller_valid["temp_c"].to_numpy(dtype=float),
+            chiller_valid["kwh_chiller"].to_numpy(dtype=float),
+        )
+
+    regime = "insufficient_data"
+    recommended = "ols"
+    if len(paired) >= 7:
+        cool_signal = (r2_cdd or 0.0) if (slope_cdd or 0.0) > 0 else 0.0
+        heat_signal = (r2_hdd or 0.0) if (slope_hdd or 0.0) > 0 else 0.0
+        temp_signal = r2_temp or 0.0
+        if cool_signal >= 0.2 and heat_signal >= 0.2:
+            regime = "dual_thermal"
+            recommended = "5p"
+        elif cool_signal >= 0.2 or (temp_signal >= 0.2 and (slope_temp or 0.0) > 0):
+            regime = "cooling_dominated"
+            recommended = "3pc"
+        elif heat_signal >= 0.2 or (temp_signal >= 0.2 and (slope_temp or 0.0) < 0):
+            regime = "heating_dominated"
+            recommended = "3ph"
+        else:
+            regime = "weather_independent"
+            recommended = "ols"
+
+    daily_points = [
+        {
+            "date": idx.date().isoformat(),
+            "temp_c": float(row["temp_c"]),
+            "kwh_total": float(row["kwh_total"]),
+            "cdd": float(row["cdd"]),
+            "hdd": float(row["hdd"]),
+        }
+        for idx, row in paired.iterrows()
+    ]
+
+    return {
+        **summary,
+        "paired_days": int(len(paired)),
+        "r_temp": r_temp,
+        "r2_temp": r2_temp,
+        "slope_kwh_per_c": slope_temp,
+        "r_cdd": r_cdd,
+        "r2_cdd": r2_cdd,
+        "slope_kwh_per_cdd": slope_cdd,
+        "r_hdd": r_hdd,
+        "r2_hdd": r2_hdd,
+        "slope_kwh_per_hdd": slope_hdd,
+        "chiller_r_temp": chiller_r,
+        "chiller_r2_temp": chiller_r2,
+        "regime": regime,
+        "recommended_baseline_model": recommended,
+        "daily_points": daily_points,
+    }
+
+
+def merge_historical_weather(
+    df: pd.DataFrame,
+    daily_records: Sequence[object],
+    *,
+    cdd_base_temp_c: float = 24.0,
+    overwrite_existing: bool = False,
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    """Ghép nhiệt độ và độ ẩm lịch sử theo ngày vào bản sao DataFrame và tính lại CDD."""
+    if "timestamp" not in df.columns:
+        raise ValueError("Cần cột timestamp để ghép dữ liệu thời tiết theo ngày.")
+    cdd_base = config_number(cdd_base_temp_c, "cdd_base_temp_c")
+
+    temp_by_day: dict[object, float] = {}
+    humidity_by_day: dict[object, float] = {}
+    for record in daily_records:
+        if isinstance(record, Mapping):
+            raw_day = record.get("day") or record.get("date")
+            temp_val = record.get("temp_mean_c")
+            humidity_val = record.get("humidity_pct")
+        else:
+            raw_day = getattr(record, "day", None)
+            temp_val = getattr(record, "temp_mean_c", None)
+            humidity_val = getattr(record, "humidity_pct", None)
+        if raw_day is None:
+            continue
+        day_key = pd.Timestamp(raw_day).date()
+        if temp_val is not None and isfinite(float(temp_val)):
+            temp_by_day[day_key] = float(temp_val)
+        if humidity_val is not None and isfinite(float(humidity_val)):
+            humidity_by_day[day_key] = float(humidity_val)
+
+    updated = df.copy()
+    row_days = reporting_timestamps(updated["timestamp"]).dt.normalize().dt.date
+    mapped_temp = row_days.map(temp_by_day)
+    mapped_humidity = row_days.map(humidity_by_day)
+
+    if "temp_c" in updated.columns and not overwrite_existing:
+        existing_temp = _valid_temperatures(updated["temp_c"])
+        fill_temp_mask = existing_temp.isna() & mapped_temp.notna()
+        updated["temp_c"] = existing_temp.fillna(mapped_temp)
+    else:
+        fill_temp_mask = mapped_temp.notna()
+        updated["temp_c"] = mapped_temp.astype(float)
+
+    if mapped_humidity.notna().any():
+        if "outdoor_humidity_pct" in updated.columns and not overwrite_existing:
+            existing_h = _valid_humidities(updated["outdoor_humidity_pct"])
+            fill_h_mask = existing_h.isna() & mapped_humidity.notna()
+            updated["outdoor_humidity_pct"] = existing_h.fillna(mapped_humidity)
+        else:
+            fill_h_mask = mapped_humidity.notna()
+            updated["outdoor_humidity_pct"] = mapped_humidity.astype(float)
+    else:
+        fill_h_mask = pd.Series(False, index=updated.index)
+
+    updated["cdd"] = (updated["temp_c"] - cdd_base).clip(lower=0.0)
+    matched_days = int(row_days[fill_temp_mask].nunique())
+    return updated, {
+        "matched_days": matched_days,
+        "filled_temp_rows": int(fill_temp_mask.sum()),
+        "filled_humidity_rows": int(fill_h_mask.sum()),
+        "total_rows": int(len(updated)),
+    }
+
+
 def dashboard_analysis(
     df: pd.DataFrame,
     level: str,
@@ -727,6 +1030,8 @@ def dashboard_analysis(
     tariff_vnd_per_kwh: float | Mapping[str, float] | None,
     *,
     audit_df: pd.DataFrame | None = None,
+    cdd_base_temp_c: float = 24.0,
+    hdd_base_temp_c: float = 18.0,
 ) -> dict[str, object]:
     """Tổng hợp biểu đồ và KPI cho khoảng ngày đã chọn."""
     start = pd.Timestamp(start_date)
@@ -748,6 +1053,7 @@ def dashboard_analysis(
         if "production_t" in filtered_df.columns
         else pd.Series(float("nan"), index=filtered_df.index)
     )
+    production_readings = production_readings.where(production_readings.ge(0))
     production = production_readings.sum(min_count=1)
     matched_energy = _row_energy_total(energy[total_columns], require_complete=True)
     paired_rows = matched_energy.notna() & production_readings.ge(0) & _factory_rows(filtered_df)
@@ -757,10 +1063,10 @@ def dashboard_analysis(
         if paired_production > 0
         else None
     )
-    temperature = (
-        finite_readings(filtered_df["temp_c"]).mean()
-        if "temp_c" in filtered_df.columns
-        else float("nan")
+    weather_summary = degree_days_summary(
+        filtered_df,
+        cdd_base_temp_c=cdd_base_temp_c,
+        hdd_base_temp_c=hdd_base_temp_c,
     )
     total_value = float(total_energy) if pd.notna(total_energy) else None
     production_value = float(production) if pd.notna(production) else None
@@ -796,7 +1102,14 @@ def dashboard_analysis(
             "production_tons": production_value,
             "kwh_per_ton": intensity,
             "intensity_rows": int(paired_rows.sum()),
-            "average_temp_c": float(temperature) if pd.notna(temperature) else None,
+            "average_temp_c": weather_summary["average_temp_c"],
+            "min_temp_c": weather_summary["min_temp_c"],
+            "max_temp_c": weather_summary["max_temp_c"],
+            "cdd_total": weather_summary["cdd_total"],
+            "hdd_total": weather_summary["hdd_total"],
+            "cdd_base_temp_c": weather_summary["cdd_base_temp_c"],
+            "hdd_base_temp_c": weather_summary["hdd_base_temp_c"],
+            "average_humidity_pct": weather_summary["average_humidity_pct"],
             "tariff_vnd_per_kwh": tariff_value,
             "estimated_cost_vnd": estimated_cost,
         },
@@ -838,7 +1151,7 @@ def aggregate_consumption(
         result["temp_c"] = float("nan")
     if "production_t" in data.columns:
         production = finite_readings(data["production_t"])
-        result["production_t"] = production.groupby(data["_period"]).sum(min_count=1)
+        result["production_t"] = production.where(production.ge(0)).groupby(data["_period"]).sum(min_count=1)
     else:
         result["production_t"] = float("nan")
     result.index.name = "timestamp"
@@ -926,7 +1239,8 @@ def compare_periods(
     months = days.dt.strftime("%Y-%m")
     meters = list(dict.fromkeys(kwh_cols))
     readings = df.reindex(columns=[*meters, "production_t", "temp_c"]).apply(finite_readings)
-    readings[meters] = readings[meters].where(readings[meters].ge(0))
+    nonnegative = [*meters, "production_t"]
+    readings[nonnegative] = readings[nonnegative].where(readings[nonnegative].ge(0))
     grouped = readings.groupby(months)
     pair = [month_a, month_b]
     totals = grouped[[*meters, "production_t"]].sum(min_count=1).reindex(pair)
@@ -1005,7 +1319,7 @@ def opportunity(
     if emission_factor is not None:
         assumptions["Hệ số phát thải"] = emission_factor
     for label, value in assumptions.items():
-        if not isfinite(value) or value < 0:
+        if isinstance(value, bool) or not isfinite(value) or value < 0:
             raise ValueError(f"{label} phải là số hữu hạn không âm.")
     if not 0 <= saving_pct <= 1:
         raise ValueError("Tỷ lệ tiết kiệm phải nằm trong khoảng từ 0 đến 1.")
@@ -1063,6 +1377,8 @@ def _cash_flow_irr(cash_flows: list[float]) -> float | None:
     coefficients = payments if positive_rate else payments[::-1]
     root = brentq(np.polynomial.polynomial.polyval, 0.0, 1.0, args=(coefficients,),
                   xtol=np.finfo(float).tiny, maxiter=1024)
+    if positive_rate and root <= 0:
+        return None
     return (1 / root if positive_rate else root) - 1
 
 
@@ -1202,8 +1518,8 @@ def list_opportunities(
     for item in opportunities:
         name = str(item["name"])
         applies_to = str(item["applies_to"])
-        saving_pct = float(item["saving_pct"])
-        capex = float(item["capex_vnd"])
+        saving_pct = config_number(item["saving_pct"], "saving_pct")
+        capex = config_number(item["capex_vnd"], "capex_vnd")
 
         base_kwh_annual = None
         observed_days = 0
@@ -1236,7 +1552,7 @@ def list_opportunities(
         # Tính giá điện (tariff) – an toàn khi days None
         # ------------------------------------------------------------
         if row_rates is None:
-            price = tariff
+            price = None if isinstance(tariff, Mapping) else tariff
         elif days is None:
             price = None
         else:
@@ -1257,7 +1573,7 @@ def list_opportunities(
         result["applies_to"] = applies_to
         result["base_kwh_annual"] = base_kwh_annual
         result["observed_days"] = observed_days
-        result["assumption"] += f" {annualization_note}"
+        result["assumption"] = f"{result['assumption']} {annualization_note}"
         results.append(result)
     return results
 

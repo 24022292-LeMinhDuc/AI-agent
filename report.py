@@ -65,7 +65,7 @@ def build_report_data(store: dict[str, Any]) -> dict[str, Any]:
     available_drivers = [column for column in present_drivers if df[column].nunique() > 1] or present_drivers
     drivers = store.get("enpi_drivers") or available_drivers or default_drivers
     analysis_results = store.setdefault("analysis_results", {})
-    specs = {
+    specs: dict[str, tuple[str, dict[str, Any]]] = {
         "quality": ("data_quality", {}),
         "scope": ("dataset_summary", {}),
         "seu": ("seu_analysis", {"threshold": threshold}),
@@ -73,7 +73,7 @@ def build_report_data(store: dict[str, Any]) -> dict[str, Any]:
         "opportunities": ("list_opportunities", {}),
     }
     baseline_args = store.get("baseline_args")
-    if baseline_args and analysis_results.get("energy_baseline"):
+    if isinstance(baseline_args, dict) and analysis_results.get("energy_baseline"):
         specs["energy_baseline"] = ("energy_baseline", baseline_args)
     for optional_tool in ("energy_balance", "tariff_power_quality"):
         if cached := analysis_results.get(optional_tool):
@@ -82,7 +82,10 @@ def build_report_data(store: dict[str, Any]) -> dict[str, Any]:
                 optional_tool,
                 cached_args if isinstance(cached_args, dict) else {},
             )
-    previous_ids = {key: (analysis_results.get(key) or {}).get("run_id") for key in specs}
+    previous_ids: dict[str, int | None] = {
+        key: cached_run.get("run_id") if isinstance(cached_run := analysis_results.get(key), dict) else None
+        for key in specs
+    }
     previous_ids["quality"] = previous_ids["quality"] or store.get("quality_run_id")
     previous_ids["opportunities"] = previous_ids["opportunities"] or (
         store.get("opportunities_tool_response") or {}
@@ -93,7 +96,8 @@ def build_report_data(store: dict[str, Any]) -> dict[str, Any]:
     )
     runs: dict[str, dict[str, Any]] = {}
     for key, (tool, args) in specs.items():
-        run = _report_tool_run(tool, args, store, previous_runs.get(previous_ids[key]))
+        prev_id = previous_ids[key]
+        run = _report_tool_run(tool, args, store, previous_runs.get(prev_id) if prev_id is not None else None)
         runs[key] = run
         if key in ("quality", "scope") and "error" in run["result"]:
             raise ValueError(run["result"]["error"])
@@ -621,7 +625,7 @@ def _report_sections(
     ]
     if not run_rows:
         run_rows = [[str(run_id), "—", "—"] for run_id in report_data["run_ids"]]
-    sections = [
+    sections: list[tuple[str, list[_ReportBlock]]] = [
         ("Phạm vi phân tích", [_Table(["Thông tin", "Giá trị"], scope_rows)]),
         ("Tóm tắt điều hành", summary_blocks),
         ("Phân tích SEU", seu_blocks),

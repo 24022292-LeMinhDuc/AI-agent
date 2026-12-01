@@ -174,6 +174,7 @@ def _matches(raw: str, unit: str, scale: int, meter: str | None, metric: str | N
         if unit and fact.unit and unit != fact.unit and not (unit == "%" and fact.unit == "fraction"):
             continue
         stored = fact.value / 10**scale if scale else fact.value
+        candidates: tuple[Decimal, ...]
         if unit == "%" and fact.unit == "fraction":
             candidates = (stored * 100,)
         elif unit == "%" and not fact.unit and abs(stored) <= 1:

@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import t
 
+from project_config import config_number
 from tools import finite_readings, reporting_timestamps, resolve_measurement_rows
 
 BASELINE_DRIVER_LABELS = {
@@ -28,7 +29,7 @@ BASELINE_DRIVER_LABELS = {
 BASELINE_DRIVERS = tuple(BASELINE_DRIVER_LABELS)
 BASELINE_MODEL_TYPES = ("ols", "3pc", "3ph", "4p", "5p", "auto")
 DEFAULT_HDD_BASE_TEMP_C = 18.0
-MV_DEFAULTS = {
+MV_DEFAULTS: dict[str, Any] = {
     "daily": {"max_cv_rmse_pct": 25.0, "max_abs_nmbe_pct": 10.0},
     "monthly": {"max_cv_rmse_pct": 15.0, "max_abs_nmbe_pct": 5.0},
     "max_p_value": 0.05,
@@ -291,13 +292,16 @@ def _coefficient_tests(fit: _Fit, coefficients: dict[str, float], max_p: float) 
 def _standard_limits(overrides: Mapping[str, Any] | None, granularity: str) -> dict[str, float]:
     if granularity not in ("daily", "monthly"):
         raise ValueError("Độ phân giải kiểm định phải là daily hoặc monthly.")
-    overrides = overrides or {}
-    defaults = {
+    if overrides is None:
+        overrides = {}
+    if not isinstance(overrides, Mapping) or not isinstance(overrides.get(granularity, {}), Mapping):
+        raise ValueError(f"Cấu hình 'mv_standards.{granularity}' cần là một bảng.")
+    defaults: dict[str, float] = {
         **MV_DEFAULTS[granularity],
         **{name: MV_DEFAULTS[name] for name in ("max_p_value", "max_vif", "confidence_level")},
     }
     provided = {**overrides, **overrides.get(granularity, {})}
-    limits = {name: float(provided.get(name, default)) for name, default in defaults.items()}
+    limits = {name: config_number(provided.get(name, default), f"mv_standards.{name}") for name, default in defaults.items()}
     if (
         any(not isfinite(value) or value <= 0 for value in limits.values())
         or limits["max_p_value"] > 1 or limits["confidence_level"] >= 1
@@ -354,12 +358,12 @@ def _uncertainty(
     savings = summary["savings_kwh"]
     expected = summary["expected_kwh"]
     actual = summary["actual_kwh"]
-    result = {
+    result: dict[str, Any] = {
         "rho": rho, "n_effective": n_effective, "degrees_of_freedom": dof,
         "reporting_observations": reporting_rows, "confidence_level": confidence,
         "fsu_90_pct": None, "fsu_95_pct": None, "confidence_interval_kwh": None,
     }
-    if dof <= 0 or expected is None or expected <= 0 or savings is None or mean_y <= 0:
+    if dof <= 0 or expected is None or expected <= 0 or actual is None or savings is None or mean_y <= 0:
         return result
     mse = fit.sse / dof
     factor = 1.26 * ((expected / reporting_rows) / mean_y) * sqrt(
@@ -436,7 +440,8 @@ def _auto_fit(
     for model_type in BASELINE_MODEL_TYPES[:-1]:
         try:
             if model_type == "ols":
-                fit, balance = _fit_linear(drivers, sample[drivers].to_numpy(), y), {}
+                balance: dict[str, float] = {}
+                fit = _fit_linear(drivers, sample[drivers].to_numpy(), y)
             else:
                 fit, balance = _change_point_fit(sample, linear_drivers, model_type)
         except ValueError:
@@ -509,8 +514,7 @@ def normalized_baseline(
 
     source = df.assign(timestamp=reporting_timestamps(df["timestamp"]))
     if "hdd" in training_drivers:
-        if not isfinite(hdd_base_temp_c):
-            raise ValueError("Nhiệt độ cơ sở HDD phải là số hữu hạn.")
+        hdd_base_temp_c = config_number(hdd_base_temp_c, "hdd_base_temp_c")
         temperature = finite_readings(source["temp_c"])
         source["hdd"] = (hdd_base_temp_c - temperature.where(temperature.between(-100, 70))).clip(lower=0)
     recorded = source["timestamp"].dropna()
@@ -594,7 +598,10 @@ def normalized_baseline(
     summary = _totals(paired)
     uncertainty = _uncertainty(baseline_sample, fit, summary, len(paired), limits["confidence_level"])
     fsu_90 = uncertainty["fsu_90_pct"]
-    significant_savings = fsu_90 is not None and fsu_90 < 50 and summary["savings_kwh"] > 0
+    savings_kwh = summary["savings_kwh"]
+    significant_savings = (
+        fsu_90 is not None and fsu_90 < 50 and savings_kwh is not None and savings_kwh > 0
+    )
     daily_diff = paired["actual_kwh"] - paired["expected_kwh"] - paired["nra_kwh"]
     cusum = daily_diff.cumsum()
     if not np.isfinite(cusum).all():

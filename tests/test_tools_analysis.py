@@ -493,3 +493,43 @@ def test_audit_uses_source_rows_instead_of_interpolated_submeters() -> None:
     dataset = dataset_summary(cleaned, columns, audit_df=measured)
     assert dataset["reported_audit"]["chiller"]["paired_rows"] == 3
     assert dataset["energy_reconciliation"]["submeter_kwh"] == 170
+
+
+def test_negative_production_is_excluded_from_summaries() -> None:
+    """Sản lượng âm không hợp lệ bị loại khỏi tổng hợp, gom nhóm và so sánh tháng."""
+    df = pd.DataFrame({
+        "timestamp": pd.to_datetime(["2025-01-01", "2025-01-02", "2025-02-01"]),
+        "production_t": [10.0, -5.0, 20.0],
+        "kwh_production": [100.0, 50.0, 200.0],
+    })
+    cols = ["kwh_production"]
+
+    assert dataset_summary(df, cols)["production_tons"] == 30.0
+    assert dashboard_analysis(df, "day", cols, "2025-01-01", "2025-02-01", None)["summary"]["production_tons"] == 30.0
+    monthly = aggregate_consumption(df, "month", cols)
+    assert monthly["production_t"].tolist() == [10.0, 20.0]
+    assert compare_periods(df, "2025-01", "2025-02", cols)["production_difference_t"] == 10.0
+
+
+def test_tariff_analysis_handles_invalid_rate_values_without_crashing() -> None:
+    """Đơn giá TOU âm hoặc không hợp lệ không làm lỗi hàm hay tạo NaN JSON."""
+    import json
+    from tools import tariff_and_power_quality_analysis
+
+    df = pd.DataFrame({
+        "timestamp": pd.date_range("2025-04-01 08:00", periods=3, freq="h"),
+        "tariff_period": ["peak", "normal", "off_peak"],
+        "kwh_total": [100.0, 80.0, 60.0],
+    })
+    bad_config = {"tariff_vnd_per_kwh": {"peak": -100, "normal": "bad", "off_peak": float("nan")}}
+    result = tariff_and_power_quality_analysis(df, bad_config)
+    assert result["estimated_cost_vnd"] is None
+    assert result["shift_savings_vnd"] is None
+    assert all(row["rate_vnd_per_kwh"] is None and row["cost_vnd"] is None for row in result["tou"])
+    json.dumps(result, allow_nan=False)
+
+
+def test_opportunity_rejects_boolean_inputs() -> None:
+    """Tham số boolean không bị coi là số hợp lệ trong tính toán cơ hội."""
+    with pytest.raises(ValueError, match="số hữu hạn"):
+        opportunity("Bool tariff", 100.0, 0.1, True, 1000.0, None)

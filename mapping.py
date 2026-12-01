@@ -12,7 +12,7 @@ from typing import TypedDict
 
 import jsonschema
 import pandas as pd
-import yaml
+from project_config import config_number, load_config
 from google.genai import types
 
 from gemini_service import create_client, generate_content
@@ -272,14 +272,6 @@ def detect_unit_issues(
     return warnings
 
 
-def _load_cdd_base_temp() -> float:
-    """Đọc nhiệt độ cơ sở CDD từ cấu hình dự án."""
-    config_path = Path(__file__).with_name("config.yaml")
-    with config_path.open("r", encoding="utf-8") as config_file:
-        config = yaml.safe_load(config_file) or {}
-    return float(config["cdd_base_temp_c"])
-
-
 def validate_mapped_data(df: pd.DataFrame) -> list[str]:
     """Kiểm tra cột tối thiểu để phân tích lịch sử năng lượng."""
     errors: list[str] = []
@@ -377,8 +369,12 @@ def apply_mapping(
                 raise ValueError(f"Cột {source} chứa công suất. Hãy cung cấp điện năng theo từng khoảng đo (kWh hoặc MWh).")
             if len(words & _ENERGY_UNITS) > 1:
                 raise ValueError(f"Cột {source} ghi nhiều đơn vị điện năng. Hãy xác định một đơn vị nguồn.")
-            factor = float(factors.get(str(source), factors.get(target, 1.0)))
-            if not isfinite(factor) or factor <= 0:
+            raw_factor = factors.get(str(source), factors.get(target, 1.0))
+            try:
+                factor = config_number(raw_factor, f"unit_factor.{source}")
+            except ValueError as exc:
+                raise ValueError(f"Hệ số quy đổi của cột {source} phải là số hữu hạn dương.") from exc
+            if factor <= 0:
                 raise ValueError(f"Hệ số quy đổi của cột {source} phải là số hữu hạn dương.")
             for unit, expected in _KWH_FACTORS.items():
                 if unit != "kWh" and unit.lower() in words and factor != expected:
@@ -407,9 +403,8 @@ def apply_mapping(
     ordered_columns = [column for column in CANONICAL_COLUMNS if column in result.columns]
     result = result.loc[:, ordered_columns]
     if "temp_c" in result.columns:
-        base_temp = _load_cdd_base_temp() if cdd_base_temp_c is None else cdd_base_temp_c
-        if not isfinite(base_temp):
-            raise ValueError("Nhiệt độ cơ sở CDD phải hữu hạn.")
+        base_temp = (load_config()["cdd_base_temp_c"] if cdd_base_temp_c is None
+                     else config_number(cdd_base_temp_c, "cdd_base_temp_c"))
         temperature = result["temp_c"]
         result["cdd"] = (temperature - base_temp).clip(lower=0)
     if issues:

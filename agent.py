@@ -49,12 +49,16 @@ def run_tool(name: str, args: dict[str, Any], store: dict[str, Any]) -> dict[str
     except (TypeError, ValueError):
         return {"error": f"Tham số của {name} phải là JSON có giá trị hữu hạn."}
 
-    cleaned_df = None
+    cleaned_df: pd.DataFrame | None = None
+    result: Any
     try:
         source_df = store.get("measured_df", store.get("df", store.get("data")))
         analysis_df = store.get("clean_df", store.get("df", source_df))
         audit_df = source_df if isinstance(source_df, pd.DataFrame) else None
         config = store.get("config", {})
+        if name in {"dashboard_data", "energy_baseline", "energy_balance", "tariff_power_quality",
+                    "list_opportunities"} and not isinstance(config, dict):
+            raise ValueError("Cấu hình 'config' cần là một bảng trong store.")
 
         if name in {"dataset_summary", "dashboard_data", "energy_baseline", "energy_balance", "tariff_power_quality"} and not store.get("mapping_confirmed"):
             raise ValueError("Cần xác nhận mapping trước khi đọc dữ liệu phân tích.")
@@ -75,6 +79,8 @@ def run_tool(name: str, args: dict[str, Any], store: dict[str, Any]) -> dict[str
                 args["end_date"],
                 config.get("tariff_vnd_per_kwh"),
                 audit_df=audit_df,
+                cdd_base_temp_c=config.get("cdd_base_temp_c", 24.0),
+                hdd_base_temp_c=config.get("hdd_base_temp_c", DEFAULT_HDD_BASE_TEMP_C),
             )
         elif name == "data_quality":
             if not isinstance(source_df, pd.DataFrame):
@@ -146,8 +152,10 @@ def run_tool(name: str, args: dict[str, Any], store: dict[str, Any]) -> dict[str
         elif name == "list_opportunities":
             if not isinstance(analysis_df, pd.DataFrame):
                 raise ValueError("store cần có DataFrame đã nạp.")
-            if not isinstance(config, dict):
-                raise ValueError("store cần có cấu hình dạng dict.")
+            if config.get("tariff_vnd_per_kwh") is None:
+                raise ValueError("Cần cấu hình 'tariff_vnd_per_kwh' để tính cơ hội.")
+            if not isinstance(config.get("opportunities", []), list):
+                raise ValueError("Cấu hình 'opportunities' cần là danh sách.")
             result = energy_tools.list_opportunities(
                 analysis_df,
                 config.get("opportunities", []),
@@ -327,7 +335,7 @@ def ask(
             )
         )
 
-    gemini_tools = None
+    gemini_tools: list[Any] | None = None
     system_instruction = SYSTEM_PROMPT
     if data_ready:
         declarations = [
@@ -396,7 +404,8 @@ def ask(
             }
 
         # Phần phản hồi gốc chứa thought signature cần giữ cho vòng kế tiếp.
-        contents.append(model_content)
+        if model_content is not None:
+            contents.append(model_content)
 
         function_responses: list[types.Part] = []
         for function_call in function_calls:

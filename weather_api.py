@@ -1,10 +1,10 @@
-"""Đọc thời tiết theo giờ từ Open-Meteo với thời gian tại điểm tra cứu."""
+"""Đọc thời tiết theo giờ và lịch sử ngày từ Open-Meteo tại điểm tra cứu."""
 
 from __future__ import annotations
 
 import itertools
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from http.client import HTTPException
 from json import loads
 from math import isfinite
@@ -14,8 +14,22 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 _FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+_ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 _VARIABLES = "temperature_2m,relative_humidity_2m"
-_MAX_RESPONSE_BYTES = 128 * 1024
+_DAILY_VARIABLES = "temperature_2m_mean,temperature_2m_min,temperature_2m_max,relative_humidity_2m_mean"
+_MAX_RESPONSE_BYTES = 512 * 1024
+_MAX_HISTORICAL_DAYS = 3660
+_ARCHIVE_LAG_DAYS = 5
+
+WEATHER_STATION_PRESETS: dict[str, tuple[float, float]] = {
+    "TP. Hồ Chí Minh": (10.7769, 106.7009),
+    "Hà Nội": (21.0278, 105.8342),
+    "Đà Nẵng": (16.0544, 108.2022),
+    "Hải Phòng": (20.8449, 106.6881),
+    "Bình Dương": (10.9804, 106.6519),
+    "Đồng Nai": (10.9465, 106.8235),
+    "Cần Thơ": (10.0452, 105.7469),
+}
 
 
 class WeatherAPIError(RuntimeError):
@@ -36,6 +50,25 @@ class WeatherSnapshot:
     fetched_at: datetime
     current: WeatherReading
     hourly: tuple[WeatherReading, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DailyWeatherReading:
+    day: date
+    temp_mean_c: float | None
+    temp_min_c: float | None
+    temp_max_c: float | None
+    humidity_pct: float | None
+    source: str = "open-meteo-archive"
+
+
+@dataclass(frozen=True, slots=True)
+class HistoricalWeatherSnapshot:
+    timezone: str
+    latitude: float
+    longitude: float
+    fetched_at: datetime
+    daily: tuple[DailyWeatherReading, ...]
 
 
 def _validate_coordinate(value: float, limit: int, name: str) -> None:
@@ -60,7 +93,7 @@ def _reading_value(value: object) -> float | None:
     """Giữ số đọc hữu hạn hoặc giá trị thiếu do API cung cấp."""
     if value is None:
         return None
-    if type(value) not in (int, float) or not isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
         raise ValueError("Giá trị thời tiết phải là số hữu hạn.")
     return float(value)
 
@@ -83,7 +116,9 @@ def _parse_snapshot(body: bytes) -> WeatherSnapshot:
 
         hourly_data = payload["hourly"]
         epochs = hourly_data["time"]
-        if not isinstance(epochs, list) or not epochs:
+        temperatures = hourly_data["temperature_2m"]
+        humidities = hourly_data["relative_humidity_2m"]
+        if not all(isinstance(series, list) for series in (epochs, temperatures, humidities)) or not epochs:
             raise ValueError("Cần có ít nhất một mốc giờ.")
         readings = tuple(
             WeatherReading(
@@ -94,8 +129,8 @@ def _parse_snapshot(body: bytes) -> WeatherSnapshot:
             )
             for epoch, temperature, humidity in zip(
                 epochs,
-                hourly_data["temperature_2m"],
-                hourly_data["relative_humidity_2m"],
+                temperatures,
+                humidities,
                 strict=True,
             )
         )
@@ -109,25 +144,9 @@ def _parse_snapshot(body: bytes) -> WeatherSnapshot:
     return WeatherSnapshot(zone.key, datetime.now(UTC), current, readings)
 
 
-def fetch_hourly_weather(
-    latitude: float, longitude: float, *, timeout: float = 8.0
-) -> WeatherSnapshot:
-    """Lấy nhiệt độ và độ ẩm hiện tại cùng chuỗi giờ gần nhất và dự báo."""
-    _validate_coordinate(latitude, 90, "Vĩ độ")
-    _validate_coordinate(longitude, 180, "Kinh độ")
-
-    query = urlencode({
-        "latitude": latitude,
-        "longitude": longitude,
-        "current": _VARIABLES,
-        "hourly": _VARIABLES,
-        "past_hours": 24,
-        "forecast_hours": 24,
-        "timeformat": "unixtime",
-        "timezone": "auto",
-        "temperature_unit": "celsius",
-    })
-    request = Request(f"{_FORECAST_URL}?{query}", headers={"Accept": "application/json"})
+def _fetch_payload(url: str, query_params: dict[str, object], *, timeout: float) -> bytes:
+    """Gửi yêu cầu HTTP GET tới Open-Meteo và kiểm tra dung lượng phản hồi."""
+    request = Request(f"{url}?{urlencode(query_params)}", headers={"Accept": "application/json"})
     try:
         with urlopen(request, timeout=timeout) as response:
             body = response.read(_MAX_RESPONSE_BYTES + 1)
@@ -139,5 +158,158 @@ def fetch_hourly_weather(
         raise WeatherAPIError("Open-Meteo tạm thời không trả được dữ liệu thời tiết.") from exc
     except (URLError, OSError, HTTPException) as exc:
         raise WeatherAPIError("Không kết nối được với Open-Meteo. Hãy kiểm tra mạng.") from exc
+    return body
 
+
+def fetch_hourly_weather(
+    latitude: float, longitude: float, *, timeout: float = 8.0
+) -> WeatherSnapshot:
+    """Lấy nhiệt độ và độ ẩm hiện tại cùng chuỗi giờ gần nhất và dự báo."""
+    _validate_coordinate(latitude, 90, "Vĩ độ")
+    _validate_coordinate(longitude, 180, "Kinh độ")
+
+    body = _fetch_payload(
+        _FORECAST_URL,
+        {
+            "latitude": latitude,
+            "longitude": longitude,
+            "current": _VARIABLES,
+            "hourly": _VARIABLES,
+            "past_hours": 24,
+            "forecast_hours": 24,
+            "timeformat": "unixtime",
+            "timezone": "auto",
+            "temperature_unit": "celsius",
+        },
+        timeout=timeout,
+    )
     return _parse_snapshot(body)
+
+
+def _coerce_date(value: date | str, name: str) -> date:
+    """Chuyển chuỗi ISO hoặc date thành datetime.date hợp lệ."""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = date.fromisoformat(value.strip())
+        except ValueError as exc:
+            raise ValueError(f"{name} phải có dạng YYYY-MM-DD hợp lệ.") from exc
+        if parsed.isoformat() != value.strip():
+            raise ValueError(f"{name} phải có dạng YYYY-MM-DD.")
+        return parsed
+    raise ValueError(f"{name} phải là ngày hợp lệ.")
+
+
+def _parse_daily_payload(body: bytes, *, source: str) -> tuple[str, tuple[DailyWeatherReading, ...]]:
+    """Đọc phản hồi thời tiết lịch sử theo ngày từ Open-Meteo."""
+    try:
+        payload = loads(body)
+        if not isinstance(payload, dict) or payload.get("error"):
+            raise ValueError("Phản hồi phải chứa dữ liệu cho một điểm.")
+        zone = ZoneInfo(payload["timezone"])
+        daily = payload["daily"]
+        days = daily["time"]
+        means = daily["temperature_2m_mean"]
+        mins = daily["temperature_2m_min"]
+        maxs = daily["temperature_2m_max"]
+        humidities = daily["relative_humidity_2m_mean"]
+        if not all(isinstance(series, list) for series in (days, means, mins, maxs, humidities)) or not days:
+            raise ValueError("Cần có ít nhất một ngày thời tiết.")
+
+        readings: list[DailyWeatherReading] = []
+        previous_day: date | None = None
+        for raw_day, t_mean, t_min, t_max, humidity in zip(
+            days, means, mins, maxs, humidities, strict=True
+        ):
+            parsed_day = _coerce_date(raw_day, "Ngày")
+            if previous_day is not None and parsed_day <= previous_day:
+                raise ValueError("Chuỗi ngày thời tiết phải tăng dần.")
+            previous_day = parsed_day
+            mean_val = _reading_value(t_mean)
+            min_val = _reading_value(t_min)
+            max_val = _reading_value(t_max)
+            if mean_val is None and min_val is not None and max_val is not None:
+                mean_val = (min_val + max_val) / 2.0
+            readings.append(
+                DailyWeatherReading(
+                    day=parsed_day,
+                    temp_mean_c=mean_val,
+                    temp_min_c=min_val,
+                    temp_max_c=max_val,
+                    humidity_pct=_reading_value(humidity),
+                    source=source,
+                )
+            )
+    except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
+        raise WeatherAPIError("Open-Meteo trả dữ liệu thời tiết lịch sử không hợp lệ.") from exc
+    return zone.key, tuple(readings)
+
+
+def fetch_historical_daily_weather(
+    latitude: float,
+    longitude: float,
+    start_date: date | str,
+    end_date: date | str,
+    *,
+    timeout: float = 8.0,
+    today: date | None = None,
+) -> HistoricalWeatherSnapshot:
+    """Lấy nhiệt độ trung bình/min/max và độ ẩm theo ngày cho kỳ kiểm toán."""
+    _validate_coordinate(latitude, 90, "Vĩ độ")
+    _validate_coordinate(longitude, 180, "Kinh độ")
+    first = _coerce_date(start_date, "Ngày bắt đầu")
+    last = _coerce_date(end_date, "Ngày kết thúc")
+    if first > last:
+        raise ValueError("Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.")
+    reference_today = today or datetime.now(UTC).date()
+    if first > reference_today:
+        raise ValueError("Không thể tải thời tiết lịch sử cho ngày trong tương lai.")
+    if last > reference_today:
+        last = reference_today
+    if (last - first).days + 1 > _MAX_HISTORICAL_DAYS:
+        raise ValueError("Khoảng thời gian tải thời tiết lịch sử tối đa 10 năm.")
+
+    archive_cutoff = reference_today - timedelta(days=_ARCHIVE_LAG_DAYS)
+    merged: dict[date, DailyWeatherReading] = {}
+    timezone_name = "UTC"
+
+    def _query_daily(url: str, range_start: date, range_end: date, source: str) -> None:
+        nonlocal timezone_name
+        body = _fetch_payload(
+            url,
+            {
+                "latitude": latitude,
+                "longitude": longitude,
+                "start_date": range_start.isoformat(),
+                "end_date": range_end.isoformat(),
+                "daily": _DAILY_VARIABLES,
+                "timezone": "auto",
+                "temperature_unit": "celsius",
+            },
+            timeout=timeout,
+        )
+        timezone_name, readings = _parse_daily_payload(body, source=source)
+        for reading in readings:
+            existing = merged.get(reading.day)
+            if existing is None or (existing.temp_mean_c is None and reading.temp_mean_c is not None):
+                merged[reading.day] = reading
+
+    if first <= archive_cutoff:
+        _query_daily(_ARCHIVE_URL, first, min(last, archive_cutoff), "open-meteo-archive")
+    if last > archive_cutoff:
+        recent_start = max(first, archive_cutoff - timedelta(days=2))
+        _query_daily(_FORECAST_URL, recent_start, last, "open-meteo-forecast")
+
+    ordered = tuple(merged[day] for day in sorted(merged))
+    if not ordered or all(reading.temp_mean_c is None for reading in ordered):
+        raise WeatherAPIError("Open-Meteo chưa có dữ liệu nhiệt độ lịch sử cho vị trí và kỳ này.")
+    return HistoricalWeatherSnapshot(
+        timezone=timezone_name,
+        latitude=float(latitude),
+        longitude=float(longitude),
+        fetched_at=datetime.now(UTC),
+        daily=ordered,
+    )

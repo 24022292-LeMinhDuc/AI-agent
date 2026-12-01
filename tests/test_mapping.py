@@ -279,3 +279,12 @@ def test_measured_total_alone_passes_validation_and_peak_require_kw() -> None:
     assert validate_mapped_data(apply_mapping(raw, mapping, {})) == []
     with pytest.raises(ValueError, match="công suất cực đại theo kW"):
         apply_mapping(raw, {"Tổng điện (kWh)": "peak_demand_kw"}, {})
+
+
+@pytest.mark.parametrize("bad_factor", [True, None, "abc"])
+def test_apply_mapping_rejects_non_numeric_and_boolean_unit_factors(bad_factor: Any) -> None:
+    """Hệ số quy đổi đơn vị phải là số hữu hạn dương, từ chối bool hoặc None."""
+    raw = pd.DataFrame({"Ngày": ["2025-12-01"], "Chiller (kWh)": [100]})
+    mapping = {"Ngày": "timestamp", "Chiller (kWh)": "kwh_chiller"}
+    with pytest.raises(ValueError, match="hữu hạn dương"):
+        apply_mapping(raw, mapping, {"Chiller (kWh)": bad_factor})

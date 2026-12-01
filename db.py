@@ -107,6 +107,8 @@ def log_run(tool: str, args: dict[str, Any], result: Any, *, scope_id: str = "")
             "INSERT INTO runs (ts, tool, args_json, result_json, scope_id) VALUES (?, ?, ?, ?, ?)",
             (datetime.now(UTC).isoformat(), tool, args_json, result_json, scope_id),
         )
+        if cursor.lastrowid is None:
+            raise sqlite3.OperationalError("Không lấy được mã run_id vừa ghi.")
         return int(cursor.lastrowid)
 
 

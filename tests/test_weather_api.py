@@ -1,6 +1,6 @@
 """Kiểm tra giao thức và chuẩn hóa dữ liệu Open-Meteo bằng phản hồi giả lập."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from io import BytesIO
 from json import dumps
 from urllib.error import HTTPError, URLError
@@ -9,7 +9,12 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 import weather_api
-from weather_api import WeatherAPIError, fetch_hourly_weather
+from weather_api import (
+    WEATHER_STATION_PRESETS,
+    WeatherAPIError,
+    fetch_historical_daily_weather,
+    fetch_hourly_weather,
+)
 
 
 def _payload() -> dict:
@@ -112,3 +117,76 @@ def test_provider_errors_are_reported_without_transport_details(
 
     with pytest.raises(WeatherAPIError, match=message):
         fetch_hourly_weather(10.8, 106.7)
+
+
+def test_historical_daily_weather_stitches_archive_and_recent_forecast(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lấy dữ liệu lịch sử từ Archive và tự nối các ngày sát hiện tại từ Forecast."""
+    requests: list[tuple[str, str, dict[str, list[str]]]] = []
+
+    def fake_urlopen(request, *, timeout):
+        url = urlsplit(request.full_url)
+        query = parse_qs(url.query)
+        requests.append((url.netloc, url.path, query))
+        if url.netloc == "archive-api.open-meteo.com":
+            payload = {
+                "timezone": "Asia/Ho_Chi_Minh",
+                "daily": {
+                    "time": ["2026-11-20", "2026-11-21", "2026-11-26"],
+                    "temperature_2m_mean": [27.0, None, None],
+                    "temperature_2m_min": [24.0, 24.0, None],
+                    "temperature_2m_max": [30.0, 32.0, None],
+                    "relative_humidity_2m_mean": [75.0, 78.0, None],
+                },
+            }
+        else:
+            payload = {
+                "timezone": "Asia/Ho_Chi_Minh",
+                "daily": {
+                    "time": ["2026-11-26", "2026-11-30", "2026-12-01"],
+                    "temperature_2m_mean": [28.5, 29.0, 29.5],
+                    "temperature_2m_min": [25.0, 25.0, 26.0],
+                    "temperature_2m_max": [32.0, 33.0, 33.0],
+                    "relative_humidity_2m_mean": [74.0, 70.0, 72.0],
+                },
+            }
+        return BytesIO(dumps(payload).encode())
+
+    monkeypatch.setattr(weather_api, "urlopen", fake_urlopen)
+    snapshot = fetch_historical_daily_weather(
+        10.7769,
+        106.7009,
+        "2026-11-20",
+        "2026-12-01",
+        today=date(2026, 12, 1),
+    )
+
+    assert len(requests) == 2
+    assert requests[0][0] == "archive-api.open-meteo.com"
+    assert requests[1][0] == "api.open-meteo.com"
+    assert snapshot.timezone == "Asia/Ho_Chi_Minh"
+    by_day = {item.day.isoformat(): item for item in snapshot.daily}
+    assert by_day["2026-11-20"].temp_mean_c == pytest.approx(27.0)
+    # Tự tính mean = (min + max) / 2 khi API thiếu mean.
+    assert by_day["2026-11-21"].temp_mean_c == pytest.approx(28.0)
+    # Forecast lấp phần bị trễ ở ranh giới archive.
+    assert by_day["2026-11-26"].temp_mean_c == pytest.approx(28.5)
+    assert by_day["2026-11-26"].source == "open-meteo-forecast"
+    assert by_day["2026-12-01"].temp_mean_c == pytest.approx(29.5)
+
+
+def test_historical_weather_validation_and_station_presets(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected_request(*args, **kwargs):
+        pytest.fail("Không được gọi API khi ngày không hợp lệ.")
+
+    monkeypatch.setattr(weather_api, "urlopen", unexpected_request)
+    with pytest.raises(ValueError, match="trước hoặc bằng"):
+        fetch_historical_daily_weather(10.8, 106.7, "2026-05-10", "2026-05-01", today=date(2026, 12, 1))
+    with pytest.raises(ValueError, match="tương lai"):
+        fetch_historical_daily_weather(10.8, 106.7, "2026-12-05", "2026-12-06", today=date(2026, 12, 1))
+
+    assert "TP. Hồ Chí Minh" in WEATHER_STATION_PRESETS
+    for lat, lon in WEATHER_STATION_PRESETS.values():
+        assert -90 <= lat <= 90
+        assert -180 <= lon <= 180
