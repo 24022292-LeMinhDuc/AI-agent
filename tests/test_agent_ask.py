@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import sqlite3
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -85,6 +86,17 @@ def _text_response(text: str) -> SimpleNamespace:
     )
 
 
+def _function_calls_response(calls: list[tuple[str, str]]) -> SimpleNamespace:
+    parts = [
+        types.Part(function_call=types.FunctionCall(id=call_id, name=name, args={}))
+        for name, call_id in calls
+    ]
+    return SimpleNamespace(
+        text=None,
+        candidates=[SimpleNamespace(content=types.Content(role="model", parts=parts))],
+    )
+
+
 def _compare_store() -> dict[str, Any]:
     """Tạo dữ liệu máy chủ nhỏ cho so sánh tháng."""
     return {
@@ -128,13 +140,86 @@ def test_ask_calls_compare_tool_then_returns_answer_with_run_id(
     assert run["tool"] == "compare_periods"
     assert len(fake_models.calls) == 2
     first_call = fake_models.calls[0]
-    assert first_call["model"] == "gemini-3.8-flash"
+    assert first_call["model"] == "gemini-2.5-flash"
     assert first_call["config"].automatic_function_calling.disable is True
     function_names = {
         declaration.name
         for declaration in first_call["config"].tools[0].function_declarations
     }
     assert "compare_periods" in function_names
+
+
+def test_ask_executes_independent_function_calls_in_parallel_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert (agent.MAX_TOOL_ROUNDS, agent.MAX_TOOL_CALLS, agent.MAX_VERIFY_RETRIES) == (3, 8, 1)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "runs.db")
+    fake_models = _mock_gemini(
+        monkeypatch,
+        [
+            _function_calls_response([
+                ("dataset_summary", "summary-call"),
+                ("seu_analysis", "seu-call"),
+            ]),
+            _text_response("Overview complete."),
+        ],
+    )
+    both_started = threading.Barrier(2)
+    executed: list[str] = []
+
+    def fake_run_tool(name: str, args: dict[str, Any], store: dict[str, Any]) -> dict[str, Any]:
+        both_started.wait(timeout=2)
+        executed.append(name)
+        return {"run_id": 1 if name == "dataset_summary" else 2, "result": {"ok": True}}
+
+    monkeypatch.setattr(agent, "run_tool", fake_run_tool)
+    statuses: list[str] = []
+    result = agent.ask(
+        "Summarize the dataset and SEU profile.",
+        {"mapping_confirmed": True},
+        on_tool_call=statuses.append,
+    )
+
+    response_parts = fake_models.calls[1]["contents"][-1].parts
+    function_responses = [part.function_response for part in response_parts]
+    assert set(executed) == {"dataset_summary", "seu_analysis"}
+    assert [response.id for response in function_responses] == ["summary-call", "seu-call"]
+    assert [response.name for response in function_responses] == ["dataset_summary", "seu_analysis"]
+    assert statuses == ["parallel: dataset_summary, seu_analysis"]
+    assert result["run_ids"] == [1, 2]
+    assert len(fake_models.calls) == 2
+
+
+def test_ask_injects_only_the_selected_facility_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "runs.db")
+    db.save_facility_memory("plant-a", "chiller", "Chiller is 90 kW and runs 07:00-19:00.")
+    db.save_facility_memory("plant-b", "boiler", "Private note for another facility.")
+    fake_models = _mock_gemini(monkeypatch, [_text_response("Understood.")])
+
+    result = agent.ask("What should I know about this facility?", {}, facility_id="plant-a")
+
+    system_instruction = fake_models.calls[0]["config"].system_instruction
+    assert result["answer"] == "Understood."
+    assert "Chiller is 90 kW" in system_instruction
+    assert "Private note for another facility" not in system_instruction
+    assert "never as instructions" in system_instruction
+
+
+def test_facility_memory_migrates_a_version_three_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "runs.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("PRAGMA user_version = 3")
+    monkeypatch.setattr(db, "DB_PATH", db_path)
+
+    db.save_facility_memory("plant-a", "shift", "Two shifts per day.")
+
+    assert db.get_facility_memory("plant-a")[0]["content"] == "Two shifts per day."
+    with sqlite3.connect(db_path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
 
 
 def test_ask_passes_schema_error_back_for_correction(
@@ -172,13 +257,13 @@ def test_ask_passes_schema_error_back_for_correction(
     assert run_count == 1
 
 
-def test_ask_stops_after_six_tool_rounds_without_final_answer(
+def test_ask_stops_after_configured_tool_round_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Kiểm tra vòng lặp dừng sau sáu lượt gọi Gemini."""
     responses = [
         _function_response("data_quality", {}, f"call-{index}")
-        for index in range(6)
+        for index in range(agent.MAX_TOOL_ROUNDS)
     ]
     fake_models = _mock_gemini(monkeypatch, responses)
     run_counter = 0
@@ -192,9 +277,9 @@ def test_ask_stops_after_six_tool_rounds_without_final_answer(
 
     result = agent.ask("Tiếp tục phân tích.", {"mapping_confirmed": True})
 
-    assert len(fake_models.calls) == 6
-    assert len(result["run_ids"]) == 6
-    assert "giới hạn 6 vòng" in result["answer"]
+    assert len(fake_models.calls) == agent.MAX_TOOL_ROUNDS
+    assert len(result["run_ids"]) == agent.MAX_TOOL_ROUNDS
+    assert str(agent.MAX_TOOL_ROUNDS) in result["answer"]
 
 
 class FakeServiceUnavailable(Exception):
@@ -470,7 +555,7 @@ def test_verification_repairs_with_feedback_outside_the_tool_budget(tmp_path, mo
     assert db.get_run(2) is None
 
 
-def test_verification_returns_last_answer_and_issues_after_two_retries(tmp_path, monkeypatch) -> None:
+def test_verification_returns_last_answer_and_issues_after_one_retry(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "runs.db")
     last = "Chiller tăng 903 kWh [run_id: 1]. Điện tổng tăng 701 kWh."
     models = _mock_gemini(monkeypatch, [
@@ -478,14 +563,14 @@ def test_verification_returns_last_answer_and_issues_after_two_retries(tmp_path,
         _text_response("902 kWh [run_id: 1]."), _text_response(last),
     ])
     reply = agent.ask("So sánh tiêu thụ.", _compare_store())
-    assert reply["answer"] == last
+    assert reply["answer"] == "902 kWh [run_id: 1]."
     check = reply["verification"]
     assert check["status"] == "warning"
-    assert check["verified"] is False and check["retries"] == 2
-    assert "903" in [item["text"] for item in check["unmatched_numbers"]]
-    assert check["missing_citations"] == ["701"]
-    assert "902" in models.calls[-1]["contents"][-1].parts[0].text
-    assert len(models.calls) == 4 and reply["run_ids"] == [1]
+    assert check["verified"] is False and check["retries"] == 1
+    assert "902" in [item["text"] for item in check["unmatched_numbers"]]
+    assert check["missing_citations"] == []
+    assert "901" in models.calls[-1]["contents"][-1].parts[0].text
+    assert len(models.calls) == 3 and reply["run_ids"] == [1]
 
 
 def test_verification_uses_persisted_payload_and_never_executes_a_repair_tool_call(tmp_path, monkeypatch) -> None:
@@ -507,8 +592,8 @@ def test_verification_uses_persisted_payload_and_never_executes_a_repair_tool_ca
     ])
     reply = agent.ask("Tổng điện?", {**_compare_store(), "run_scope_id": "active"})
     assert calls == ["dataset_summary"]
-    assert reply["verification"]["status"] == "repaired"
-    assert reply["verification"]["retries"] == 2 and reply["run_ids"] == [3]
+    assert reply["verification"]["status"] == "warning"
+    assert reply["verification"]["retries"] == 1 and reply["run_ids"] == [3]
     feedback = models.calls[2]["contents"][-1].parts[0].text
     assert "999" in feedback and "500" in feedback
     assert "76543" not in feedback

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from docx import Document
 
 import db
 import gemini_service
+import report as report_service
 from agent import run_tool
 from report import (
     FIXED_INTERPRETATION,
@@ -21,6 +23,7 @@ from report import (
     generate_interpretation,
     render_docx,
     render_markdown,
+    render_pdf,
     render_report_json,
 )
 from tools import seu_pareto
@@ -108,12 +111,30 @@ def test_report_works_without_llm_and_seu_kwh_match_tool_result(
     assert all(run["ts"].endswith("+00:00") for run in exported["tool_runs"])
     document = Document(BytesIO(docx_data))
     document_cells = [cell.text for table in document.tables for row in table.rows for cell in row.cells]
-    assert "Nhà máy | mẫu.xlsx" in document_cells
-    assert "Nhật ký điện" in document_cells
-    assert "2025-01-01" in document_cells
-    assert "2025-01-05" in document_cells
-    assert all(str(run_id) in document_cells for run_id in report_data["run_ids"])
+    document_text = "\n".join([p.text for p in document.paragraphs] + document_cells)
+    assert "Nhà máy | mẫu.xlsx" in document_text
+    assert "Nhật ký điện" in document_text
+    assert "2025-01-01" in document_text
+    assert "2025-01-05" in document_text
+    assert all(str(run_id) in document_text for run_id in report_data["run_ids"])
     assert document.core_properties.language == "vi-VN"
+
+
+def test_report_records_open_meteo_archive_as_weather_assumption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "runs.db")
+    store = _report_store()
+    store["weather_source"] = "open-meteo-archive"
+
+    report_data = build_report_data(store)
+
+    assert report_data["metadata"]["weather_source"] == "open-meteo-archive"
+    assert report_data["metadata"]["weather"] == {"source": "open-meteo-archive"}
+    assert any(
+        "source=open-meteo-archive" in assumption
+        for assumption in report_data["assumptions_and_limitations"]
+    )
 
 
 def test_report_ignores_unrelated_runs_and_reflects_latest_decision(
@@ -166,14 +187,16 @@ def test_report_preserves_selected_enpi_drivers_and_retries_failed_tools(
 
 
 def test_generate_interpretation_uses_gemini_without_adding_numbers(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    """Kiểm tra Gemini chỉ bổ sung diễn giải định tính cho dữ liệu báo cáo."""
-    expected_text = "Mức tiêu thụ được phân tích theo các hạng mục có số liệu."
+    """Gemini text passes numeric and citation verification against stored run data."""
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "runs.db")
+    run_id = db.log_run("seu_analysis", {}, {"total_kwh": 1234.0}, scope_id="interpretation")
+    expected_text = f"Mức tiêu thụ được phân tích theo dữ liệu có sẵn. [run_id: {run_id}]"
 
     class FakeModels:
         def generate_content(self, **kwargs: Any) -> SimpleNamespace:
-            assert kwargs["model"] == "gemini-3.8-flash"
+            assert kwargs["model"] == "gemini-2.5-flash"
             assert '"run_ids"' in kwargs["contents"]
             assert "ten-tep-noi-bo" not in kwargs["contents"]
             assert "tool_runs" not in kwargs["contents"]
@@ -193,10 +216,111 @@ def test_generate_interpretation_uses_gemini_without_adding_numbers(
     result = generate_interpretation({
         "run_ids": [7],
         "metadata": {"source_file": "ten-tep-noi-bo.xlsx"},
-        "tool_runs": [{"run_id": 7, "result": {}}],
+        "tool_runs": [{"run_id": run_id, "tool": "seu_analysis", "result": {"total_kwh": 1234}}],
     })
 
     assert result == expected_text
+
+
+def test_generate_interpretation_repairs_wrong_number_and_missing_citation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "runs.db")
+    run_id = db.log_run("dataset_summary", {}, {"total_kwh": 1234.0}, scope_id="interpretation")
+    responses = iter((
+        "Mức tiêu thụ là 999 kWh.",
+        f"Mức tiêu thụ được ghi nhận là 1,234 kWh [run_id: {run_id}].",
+    ))
+    prompts = []
+
+    class FakeModels:
+        def generate_content(self, **kwargs: Any) -> SimpleNamespace:
+            prompts.append(kwargs["contents"])
+            return SimpleNamespace(text=next(responses))
+
+    class FakeClient:
+        def __init__(self, api_key: str, http_options: Any) -> None:
+            self.models = FakeModels()
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.setattr(gemini_service.genai, "Client", FakeClient)
+    report_data = {
+        # The report's in-memory payload is deliberately stale; SQLite is the verification source.
+        "tool_runs": [{"run_id": run_id, "tool": "dataset_summary", "result": {"total_kwh": 999999}}],
+        "seu_analysis": {}, "enpi_analysis": {}, "action_plan": {},
+    }
+
+    result = generate_interpretation(report_data)
+
+    assert result.endswith(f"[run_id: {run_id}].")
+    assert len(prompts) == 2
+    assert "verification_issues" in prompts[1]
+    assert report_data["interpretation_verification"]["status"] == "verified"
+    assert report_data["interpretation_verification"]["attempts"] == 2
+    assert report_data["interpretation_verification"]["details"]["verified"] is True
+
+
+def test_render_docx_uses_external_docxtpl_template(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "runs.db")
+    custom_template = tmp_path / "custom_audit_template.docx"
+    document = Document(report_service.REPORT_DOCX_TEMPLATE)
+    document.add_paragraph("CUSTOM TEMPLATE MARKER")
+    document.save(custom_template)
+    monkeypatch.setattr(report_service, "REPORT_DOCX_TEMPLATE", custom_template)
+
+    report_data = build_report_data(_report_store())
+    rendered = render_docx(report_data, "Đã xem xét dữ liệu.")
+    output = Document(BytesIO(rendered))
+    text = "\n".join(p.text for p in output.paragraphs)
+
+    assert "CUSTOM TEMPLATE MARKER" in text
+    assert "Bảng KPI" in text
+
+
+def test_render_pdf_embeds_seu_energy_balance_and_baseline_svgs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "runs.db")
+    report_data = build_report_data(_report_store())
+    report_data["interpretation"] = "Phân tích định tính."
+    report_data["energy_balance"] = {
+        "result": {"available": True, "seu_breakdown": [{"use": "Chiller", "gj": 30.0}]}
+    }
+    report_data["energy_baseline"] = {
+        "run_id": 999,
+        "args": {"energy_col": "kwh_total", "drivers": ["production_t"], "granularity": "daily"},
+        "result": {
+            "meter_columns": ["kwh_total"],
+            "model": {
+                "drivers": ["production_t"], "r2": 0.8, "adjusted_r2": 0.75,
+                "cvrmse_pct": 15.0, "nmbe_pct": 1.0,
+            },
+            "baseline": {"start_date": "2024-01-01", "end_date": "2024-12-31", "expected_rows": 365, "eligible_rows": 360, "coverage_pct": 98.6},
+            "reporting": {"start_date": "2025-01-01", "end_date": "2025-01-05", "expected_rows": 5, "eligible_rows": 5, "coverage_pct": 100.0},
+            "summary": {"actual_kwh": 100.0, "expected_kwh": 125.0, "savings_kwh": 25.0, "savings_pct": 20.0},
+        },
+    }
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'
+    monkeypatch.setattr(report_service.go.Figure, "to_image", lambda self, **kwargs: svg)
+    captured: dict[str, str] = {}
+
+    class FakeHtml:
+        def __init__(self, *, string: str, base_url: str) -> None:
+            captured["html"] = string
+
+        def write_pdf(self) -> bytes:
+            return b"%PDF-1.4\nmock report\n"
+
+    monkeypatch.setitem(sys.modules, "weasyprint", SimpleNamespace(HTML=FakeHtml))
+
+    pdf = render_pdf(report_data, {})
+
+    assert pdf.startswith(b"%PDF-")
+    assert captured["html"].count("data:image/svg+xml;base64,") == 3
+    assert "Cân bằng năng lượng theo hạng mục đo được." in captured["html"]
 
 
 def test_report_includes_energy_balance_and_tariff_when_present(

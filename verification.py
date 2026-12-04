@@ -16,9 +16,33 @@ _NUMBER = re.compile(
     r"(?<!\w)[+−-]?(?:(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)|\d+)"
     r"(?:[.,]\d+)*|[.,]\d+)(?:[eE][+-]?\d+)?"
 )
+_NUMBER_WORD = (
+    r"(?:không|một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|bẩy|tám|chín|mười|mươi|trăm|"
+    r"nghìn|ngàn|triệu|tỷ|tỉ|phẩy|zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|"
+    r"thousand|million|billion)"
+)
+_NUMBER_WORD_SEQUENCE = rf"{_NUMBER_WORD}(?:[ \t-]+{_NUMBER_WORD})*"
+_WORD_UNIT = (
+    r"(?:%|phần\s+trăm|percent(?:age)?|vnđ|đồng|₫|đ|t\s*co2e|tấn\s+co2e|kgco2e|"
+    r"mwh|kwh|kw|°c|ngày|tháng|giờ|lần|năm|days?|months?|hours?|times?|rows?)"
+)
+_WORD_QUANTITY = re.compile(
+    rf"(?<!\w)(?P<quantity>{_NUMBER_WORD_SEQUENCE})(?=\s*{_WORD_UNIT}(?!\w))",
+    re.IGNORECASE,
+)
+_WORD_CLAIM = re.compile(
+    rf"\b(?:là|đạt|tăng|giảm|còn|tổng cộng|tiết kiệm|phát thải|cao hơn|thấp hơn|"
+    rf"is|reached|increased|decreased|saved|totaled)\s+(?P<quantity>{_NUMBER_WORD_SEQUENCE})"
+    rf"(?=\s*(?:[,.!?;]|$|\[))",
+    re.IGNORECASE,
+)
+_AMBIGUOUS_QUANTITY = re.compile(
+    r"\b(?:một\s+nửa|gấp\s+đôi|half|double|twice)\b", re.IGNORECASE
+)
 _UNIT = re.compile(
     r"\s*(?:(?P<scale>nghìn|ngàn|triệu|tỷ|tỉ)\s+)?"
-    r"(?P<unit>%|(?:vn[đd]|đồng|₫|đ|t\s*co[2₂]e|tấn\s+co[2₂]e|kgco[2₂]e|mwh|kwh|kw|°c)"
+    r"(?P<unit>%|phần\s+trăm|percent(?:age)?|(?:vn[đd]|đồng|₫|đ|t\s*co[2₂]e|tấn\s+co[2₂]e|kgco[2₂]e|mwh|kwh|kw|°c)"
     r"(?:\s*/\s*(?:kwh|tấn|m[²2]))?(?!\w))",
     re.IGNORECASE,
 )
@@ -45,6 +69,10 @@ _FIELD_METRICS = {
     "saved_vnd": "savings", "annual_cost_saved_vnd": "savings", "shift_savings_vnd": "savings",
     "savings_pct": "savings", "saving_pct": "saving_assumption", "annual_co2_saved_t": "savings",
     "co2_tonnes": "savings", "roi_pct": "roi", "payback_months": "payback",
+}
+_PERIOD_CONTEXT_KEYS = {
+    "baseline", "reporting", "current", "previous", "prior", "before", "after",
+    "month_a", "month_b", "period_a", "period_b",
 }
 
 
@@ -87,7 +115,10 @@ def _readings(raw: str, unit: str) -> Iterator[Decimal]:
 def _unit_name(label: str) -> str:
     label = "".join(label.lower().split()).replace("₂", "2").replace("²", "2")
     head, slash, denominator = label.partition("/")
-    aliases = {"vnđ": "vnd", "đồng": "vnd", "đ": "vnd", "₫": "vnd", "tấnco2e": "tco2e"}
+    aliases = {
+        "vnđ": "vnd", "đồng": "vnd", "đ": "vnd", "₫": "vnd", "tấnco2e": "tco2e",
+        "phầntrăm": "%", "percent": "%", "percentage": "%",
+    }
     return aliases.get(head, head) + slash + denominator
 
 
@@ -128,6 +159,19 @@ class _Fact:
     unit: str
     meter: str | None
     metric: str | None = None
+    context: tuple[str, ...] = ()
+    source_path: tuple[str, ...] = ()
+
+
+def _fact_context(path: tuple[str, ...]) -> tuple[str, ...]:
+    """Ngữ cảnh cha, gộp nhãn kỳ để đối chiếu cùng chỉ số qua hai kỳ."""
+    context = []
+    for part in path[:-1]:
+        if part.lower() in _PERIOD_CONTEXT_KEYS or _DATE.fullmatch(part):
+            context.append("<period>")
+        else:
+            context.append(part)
+    return tuple(context)
 
 
 def _source_facts(value: Any, path: tuple[str, ...] = (), explicit_unit: str = "") -> Iterator[_Fact]:
@@ -142,25 +186,84 @@ def _source_facts(value: Any, path: tuple[str, ...] = (), explicit_unit: str = "
             label = value.get("unit") if key == "value" else None
             yield from _source_facts(item, (*path, key), _unit_name(label) if isinstance(label, str) else "")
     elif isinstance(value, (tuple, list)):
-        for item in value:
-            yield from _source_facts(item, path)
+        for index, item in enumerate(value):
+            yield from _source_facts(item, (*path, f"[{index}]"))
     elif type(value) in (float, int):
         number = Decimal(str(value))
         if number.is_finite():
             meter = _METER.search(" ".join(path).replace("_", " "))
             metric = next((_FIELD_METRICS[key] for key in reversed(path) if key in _FIELD_METRICS), None)
-            yield _Fact(number, explicit_unit or _field_unit(path), meter.lastgroup if meter else None, metric)
+            yield _Fact(
+                number,
+                explicit_unit or _field_unit(path),
+                meter.lastgroup if meter else None,
+                metric,
+                _fact_context(path),
+                path,
+            )
     elif isinstance(value, str):
         if _DATE.fullmatch(value):
             for component in re.findall(r"\d+", value):
-                yield _Fact(Decimal(component), "date", None)
+                yield _Fact(
+                    Decimal(component),
+                    "date",
+                    None,
+                    context=_fact_context(path),
+                    source_path=path,
+                )
         else:
             for match in _NUMBER.finditer(value):
                 label, scale, _ = _unit_after(value, match.end())
                 if label or match[0] == value.strip():
                     label = label or explicit_unit or _field_unit(path)
                     for reading in _readings(match[0], label):
-                        yield _Fact(reading * 10**scale if scale else reading, label, None)
+                        yield _Fact(
+                            reading * 10**scale if scale else reading,
+                            label,
+                            None,
+                            context=_fact_context(path),
+                            source_path=path,
+                        )
+
+
+def _derived_facts(facts: set[_Fact]) -> set[_Fact]:
+    """Sinh hiệu, tổng và % thay đổi từ các số cùng đơn vị, công tơ, ngữ cảnh."""
+    groups: dict[tuple[str, str | None, tuple[str, ...]], list[_Fact]] = {}
+    for fact in facts:
+        if fact.unit in {"", "date"} or not fact.value.is_finite():
+            continue
+        groups.setdefault((fact.unit, fact.meter, fact.context), []).append(fact)
+
+    derived: set[_Fact] = set()
+    for (unit, meter, context), values in groups.items():
+        # Bound work for unusually large tool payloads while preserving common KPI groups.
+        candidates = sorted(
+            values,
+            key=lambda fact: (fact.value, fact.metric or "", fact.source_path),
+        )[:128]
+        for index, left in enumerate(candidates):
+            for right in candidates[index + 1:]:
+                try:
+                    total = left.value + right.value
+                    if total.is_finite():
+                        derived.add(_Fact(total, unit, meter, context=context))
+                    for minuend, subtrahend in ((left, right), (right, left)):
+                        metric = (
+                            "savings"
+                            if minuend.metric == "baseline" and subtrahend.metric == "actual"
+                            else None
+                        )
+                        difference = minuend.value - subtrahend.value
+                        if difference.is_finite():
+                            derived.add(_Fact(difference, unit, meter, metric, context))
+                        if minuend.value == 0:
+                            continue
+                        change = difference / minuend.value * 100
+                        if change.is_finite():
+                            derived.add(_Fact(change, "%", meter, metric, context))
+                except ArithmeticError:
+                    continue
+    return derived
 
 
 def _matches(raw: str, unit: str, scale: int, meter: str | None, metric: str | None,
@@ -209,6 +312,38 @@ def _claim_groups(answer: str) -> Iterator[tuple[str, list[int]]]:
         yield sentence[start:], prefix_ids
 
 
+def _written_quantity_spans(claim: str) -> list[tuple[int, int]]:
+    """Tìm số viết bằng chữ trong nhận định định lượng để không bỏ qua khi kiểm chứng."""
+    matches: dict[tuple[int, int], None] = {}
+    ambiguous = list(_AMBIGUOUS_QUANTITY.finditer(claim))
+
+    def has_numeric_quantity(match: re.Match[str]) -> bool:
+        nearby = claim[max(0, match.start() - 48):min(len(claim), match.end() + 48)]
+        for number in _NUMBER.finditer(nearby):
+            unit, _, unit_end = _unit_after(nearby, number.end())
+            if unit and unit_end > number.end():
+                return True
+        return False
+
+    for pattern in (_WORD_QUANTITY, _WORD_CLAIM):
+        for match in pattern.finditer(claim):
+            start, end = match.span("quantity")
+            if any(
+                start < item.end() and end > item.start() and has_numeric_quantity(item)
+                for item in ambiguous
+            ):
+                continue
+            matches[(start, end)] = None
+
+    for match in ambiguous:
+        overlaps_written_number = any(
+            start < match.end() and end > match.start() for start, end in matches
+        )
+        if not has_numeric_quantity(match) and not overlaps_written_number:
+            matches[match.span()] = None
+    return sorted(matches)
+
+
 def verify_results(answer: str, results: dict[int, Any]) -> dict[str, Any]:
     """Đối chiếu từng số với các run được trích dẫn tại câu đó."""
     run_ids = extract_run_ids(answer)
@@ -216,12 +351,20 @@ def verify_results(answer: str, results: dict[int, Any]) -> dict[str, Any]:
         run_id: set(_source_facts(results[run_id])) for run_id in run_ids
         if run_id in results and not (isinstance(results[run_id], dict) and "error" in results[run_id])
     }
+    for facts in sources.values():
+        facts.update(_derived_facts(facts))
     missing_ids = [run_id for run_id in run_ids if run_id not in sources]
     checked = []
     missing_citations = []
     issues = []
     for claim, ids in _claim_groups(answer):
         facts = set().union(*(sources[run_id] for run_id in ids if run_id in sources))
+        for start, end in _written_quantity_spans(claim):
+            text = claim[start:end]
+            checked.append({"text": text, "matched": False})
+            issues.append({"quantity": text, "run_ids": ids})
+            if not ids:
+                missing_citations.append(text)
         previous_end = 0
         for match in _NUMBER.finditer(claim):
             label, scale, end = _unit_after(claim, match.end())

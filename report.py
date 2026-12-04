@@ -2,26 +2,33 @@
 
 from __future__ import annotations
 
+import base64
 import json
-import os
 import re
+import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from html import escape
 from io import BytesIO
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from docx import Document
-from docx.oxml import OxmlElement
-from google.genai import types
+import plotly.graph_objects as go
+from docxtpl import DocxTemplate, InlineImage
+from docx.shared import Mm
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 import db
 from agent import run_tool
 from energy_baseline import BASELINE_DRIVER_LABELS
-from gemini_service import create_client, generate_content
+from llm_provider import GenerationConfig, create_client, generate_content, is_configured
+from verification import verify_results
 
 REPORT_TITLE = "Báo cáo kiểm toán năng lượng"
+REPORT_TEMPLATE_DIR = Path(__file__).with_name("templates")
+REPORT_DOCX_TEMPLATE = REPORT_TEMPLATE_DIR / "audit_report_template.docx"
+REPORT_HTML_TEMPLATE = "audit_report_template.html"
 FIXED_INTERPRETATION = (
     "Báo cáo tổng hợp các kết quả tính toán tất định từ dữ liệu đã xác nhận. "
     "Các hạng mục SEU được xếp theo mức tiêu thụ. Kế hoạch hành động ghi nhận các cơ hội đã được duyệt. "
@@ -153,6 +160,12 @@ def build_report_data(store: dict[str, Any]) -> dict[str, Any]:
             "Các giá trị tiết kiệm, phát thải, ROI và hoàn vốn là ước tính theo giả định của từng cơ hội.",
         ]
     )
+    weather_source = store.get("weather_source")
+    if weather_source == "open-meteo-archive":
+        assumptions.append(
+            "Nguồn dữ liệu thời tiết là Open-Meteo Historical Archive "
+            "(source=open-meteo-archive); các giá trị được ghép với số liệu năng lượng theo ngày địa phương."
+        )
     if config.get("emission_factor_kg_per_kwh") is None:
         assumptions.append("Các cơ hội tiết kiệm cần hệ số phát thải cấu hình để ước tính CO₂e tránh phát thải.")
 
@@ -163,6 +176,8 @@ def build_report_data(store: dict[str, Any]) -> dict[str, Any]:
             "source_file": store.get("filename"),
             "source_sha256": store.get("upload_fingerprint"),
             "source_sheet": store.get("upload_sheet"),
+            "project_id": store.get("project_id"),
+            "project_name": store.get("project_name"),
             "date_start": scope.get("date_start"),
             "date_end": scope.get("date_end"),
             "rows": scope.get("rows"),
@@ -174,6 +189,8 @@ def build_report_data(store: dict[str, Any]) -> dict[str, Any]:
             "dataset_run_id": runs["scope"]["run_id"],
             "column_mapping": store.get("confirmed_mapping", {}),
             "unit_conversion_factors": store.get("confirmed_unit_factors", {}),
+            "weather_source": weather_source,
+            "weather": store.get("weather_metadata") or ({"source": weather_source} if weather_source else None),
         },
         "executive_summary": {
             "data_quality": quality_run["result"],
@@ -219,45 +236,154 @@ def build_report_data(store: dict[str, Any]) -> dict[str, Any]:
     return db._json_safe(report_data)
 
 
-def generate_interpretation(report_data: dict[str, Any]) -> str:
-    """Viết diễn giải định tính từ đúng dữ liệu báo cáo."""
-    if not os.getenv("GEMINI_API_KEY"):
-        return FIXED_INTERPRETATION
+def _stored_interpretation_sources(report_data: dict[str, Any]) -> dict[int, Any]:
+    """Reload only the report's selected evidence runs from the database."""
+    run_ids = []
+    for run in report_data.get("tool_runs", []):
+        if isinstance(run, dict) and type(run.get("run_id")) is int:
+            run_ids.append(run["run_id"])
+    if not run_ids:
+        return {}
+    stored = db.repository().get_runs(run_ids, readonly=True)
+    return {
+        run_id: run["result"]
+        for run_id, run in stored.items()
+        if "result" in run
+        and not (isinstance(run["result"], dict) and "error" in run["result"])
+    }
+
+
+def _record_interpretation(
+    report_data: dict[str, Any],
+    interpretation: str,
+    *,
+    status: str,
+    attempts: int,
+    sources: dict[int, Any],
+    verification: dict[str, Any] | None = None,
+    reason: str | None = None,
+) -> str:
+    report_data["interpretation"] = interpretation
+    report_data["interpretation_verification"] = {
+        "status": status,
+        "verified": bool(verification and verification.get("verified")),
+        "attempts": attempts,
+        "source_run_ids": sorted(sources),
+        "details": verification,
+        "reason": reason,
+    }
+    return interpretation
+
+
+def generate_interpretation(report_data: dict[str, Any], *, preferred_model: str | None = None) -> str:
+    """Generate and verify interpretation claims against persisted report tool runs."""
+    if not is_configured():
+        return _record_interpretation(
+            report_data,
+            FIXED_INTERPRETATION,
+            status="not_generated",
+            attempts=0,
+            sources={},
+            reason="Gemini chưa được cấu hình; dùng đoạn diễn giải cố định không có số liệu.",
+        )
 
     seu = report_data.get("seu_analysis", {})
     enpi = report_data.get("enpi_analysis", {}).get("result", {})
     action_plan = report_data.get("action_plan", {})
+    try:
+        sources = _stored_interpretation_sources(report_data)
+    except (db.StorageError, sqlite3.Error, OSError, ValueError, TypeError) as exc:
+        return _record_interpretation(
+            report_data,
+            FIXED_INTERPRETATION,
+            status="unverified",
+            attempts=0,
+            sources={},
+            reason=f"Không đọc được run nguồn từ cơ sở dữ liệu: {exc}",
+        )
+
+    source_ids = sorted(sources)
     facts = {
-        "run_ids": report_data.get("run_ids", []),
+        "run_ids": source_ids,
         "seu_available": bool(seu.get("items")),
         "enpi_intensity_available": enpi.get("kwh_per_ton") is not None,
         "enpi_regression_available": enpi.get("r2") is not None,
         "approved_opportunities": bool(action_plan.get("approved")),
         "pending_opportunities": bool(action_plan.get("waiting_for_approval")),
     }
+    prompt = (
+        "Chỉ dựa trên JSON được cung cấp. Không tính, suy đoán, khuyến nghị thêm, "
+        "hoặc đưa số liệu vào diễn giải. Viết một đoạn tiếng Việt ngắn, định tính. "
+        "Gắn trích dẫn [run_id: N] hợp lệ vào mỗi câu; chỉ dùng run_id trong danh sách.\n\n"
+        + json.dumps(facts, ensure_ascii=False, allow_nan=False)
+    )
+    attempts = 0
+    verification: dict[str, Any] | None = None
+    interpretation = ""
     try:
-        response = generate_content(
-            create_client(),
-            contents=(
-                "Chỉ dựa trên JSON được cung cấp. Không tính, suy đoán, khuyến nghị thêm, "
-                "hoặc viết số liệu/chữ số. Các con số sẽ được trình bày riêng từ dữ liệu công cụ.\n\n"
-                "Viết một đoạn tiếng Việt ngắn để diễn giải dữ liệu sau, không đưa số liệu:\n"
-                + json.dumps(facts, ensure_ascii=False, allow_nan=False)
-            ),
-            config=types.GenerateContentConfig(
-                system_instruction=(
-                    "Bạn viết diễn giải định tính cho báo cáo kiểm toán năng lượng. "
-                    "Chỉ dựa trên dữ liệu JSON người dùng cung cấp."
+        client = create_client()
+        for repair in range(3):
+            contents = prompt
+            if repair:
+                contents = (
+                    "Sửa đoạn diễn giải dưới đây theo kết quả kiểm chứng. Loại bỏ số liệu sai hoặc "
+                    "không có nguồn; không thêm con số mới. Chỉ dùng các run_id hợp lệ đã liệt kê. "
+                    "Đặt [run_id: N] ở cuối mỗi câu. Trả về đúng một đoạn tiếng Việt.\n\n"
+                    + json.dumps(
+                        {
+                            "previous_interpretation": interpretation,
+                            "verification_issues": verification,
+                            "valid_run_ids": source_ids,
+                        },
+                        ensure_ascii=False,
+                        allow_nan=False,
+                    )
+                )
+            response = generate_content(
+                client,
+                preferred_model=preferred_model,
+                contents=contents,
+                config=GenerationConfig(
+                    system_instruction=(
+                        "Bạn viết diễn giải cho báo cáo kiểm toán năng lượng. "
+                        "Chỉ dùng dữ liệu và run_id được cung cấp; không tự tạo số liệu "
+                        "hoặc nguồn. Trích dẫn là bắt buộc."
+                    ),
+                    max_output_tokens=600,
                 ),
-                max_output_tokens=600,
-            ),
+            )
+            attempts += 1
+            interpretation = (response.text or "").strip()
+            verification = verify_results(interpretation, sources)
+            if verification.get("verified"):
+                return _record_interpretation(
+                    report_data,
+                    interpretation,
+                    status="verified",
+                    attempts=attempts,
+                    sources=sources,
+                    verification=verification,
+                )
+    except (RuntimeError, ValueError, db.StorageError, sqlite3.Error, OSError) as exc:
+        return _record_interpretation(
+            report_data,
+            FIXED_INTERPRETATION,
+            status="unverified",
+            attempts=attempts,
+            sources=sources,
+            verification=verification,
+            reason=f"Gemini không hoàn tất được diễn giải đã kiểm chứng: {exc}",
         )
-        interpretation = (response.text or "").strip()
-        if interpretation and not any(character.isdigit() for character in interpretation):
-            return interpretation
-    except (RuntimeError, ValueError):
-        return FIXED_INTERPRETATION
-    return FIXED_INTERPRETATION
+
+    return _record_interpretation(
+        report_data,
+        interpretation or FIXED_INTERPRETATION,
+        status="unverified",
+        attempts=attempts,
+        sources=sources,
+        verification=verification,
+        reason="Gemini chưa sửa được mọi số liệu hoặc trích dẫn sau 2 lần thử lại.",
+    )
 
 
 @dataclass
@@ -326,6 +452,7 @@ def _baseline_report_blocks(baseline_run: dict[str, Any]) -> list[_ReportBlock]:
 
     scope = ", ".join(result.get("meter_columns", [args["energy_col"]]))
     model = result["model"]
+    unit = {"hourly": "giờ", "shift": "ca"}.get(args.get("granularity"), "ngày")
     drivers = ", ".join(
         "Nhiệt độ ngoài trời" if driver == "temp_c" else BASELINE_DRIVER_LABELS.get(driver, driver)
         for driver in model.get("drivers", args["drivers"])
@@ -341,13 +468,13 @@ def _baseline_report_blocks(baseline_run: dict[str, Any]) -> list[_ReportBlock]:
         for label, period in (("Cơ sở", result["baseline"]), ("Báo cáo", result["reporting"]))
     ]
     blocks.append(_Table(
-        ["Kỳ", "Bắt đầu", "Kết thúc", "Số ngày", "Ngày dùng", "Độ phủ (%)"], coverage_rows
+        ["Kỳ", "Bắt đầu", "Kết thúc", f"Số {unit}", f"{unit.title()} dùng", "Độ phủ (%)"], coverage_rows
     ))
     summary = result["summary"]
     blocks.append(_Table(
         ["Chỉ số", "Giá trị"],
         [
-            ["Điện đo trên các ngày so sánh (kWh)", _format_number(summary["actual_kwh"])],
+            [f"Điện đo trên các {unit} so sánh (kWh)", _format_number(summary["actual_kwh"])],
             ["Điện cơ sở đã chuẩn hóa (kWh)", _format_number(summary["expected_kwh"])],
             ["Chênh lệch ước tính (kWh)", _format_number(summary["savings_kwh"])],
             ["Chênh lệch ước tính (%)", _format_number(summary["savings_pct"])],
@@ -360,17 +487,18 @@ def _baseline_report_blocks(baseline_run: dict[str, Any]) -> list[_ReportBlock]:
     if check := result.get("ashrae14_check"):
         uncertainty = result["uncertainty"]
         status = "Đạt" if check["passed"] else "Không đạt"
-        granularity = "Ngày" if check["granularity"] == "daily" else "Tháng"
+        granularity = {"daily": "Ngày", "monthly": "Tháng", "hourly": "Giờ", "shift": "Ngày đủ ca"}[check["granularity"]]
+        criterion = "Ngưỡng ngày của dự án" if check["granularity"] in ("daily", "shift") else "Ngưỡng ASHRAE 14 của dự án"
         blocks.append(_Table(
             ["Đánh giá M&V", "Giá trị"],
             [
                 ["Mô hình đã chọn", model["method"]],
-                ["Ngưỡng ASHRAE 14 của dự án", f"{status} · {granularity}"],
+                [criterion, f"{status} · {granularity}"],
                 ["CV(RMSE) dùng kiểm tra (%)", _format_number(check["cvrmse_pct"])],
                 ["NMBE dùng kiểm tra (%)", _format_number(check["nmbe_pct"])],
                 ["Điều chỉnh phi thường lệ (kWh)", _format_number(result["nra_total_kwh"])],
-                ["FSU theo ngày ở 90% (%)", _format_number(uncertainty["fsu_90_pct"])],
-                ["FSU theo ngày ở 95% (%)", _format_number(uncertainty["fsu_95_pct"])],
+                [f"FSU theo {unit} ở 90% (%)", _format_number(uncertainty["fsu_90_pct"])],
+                [f"FSU theo {unit} ở 95% (%)", _format_number(uncertainty["fsu_95_pct"])],
             ],
         ))
         if adjustments := result.get("non_routine_adjustments"):
@@ -527,6 +655,21 @@ def _report_sections(
         f"Lần kiểm tra chất lượng dữ liệu {summary.get('quality_run_id', '—')}",
         _Table(["Cột điện", "Giá trị bị loại", "Giá trị nội suy", "Còn thiếu"], quality_rows),
     ]
+    verification = report_data.get("interpretation_verification", {})
+    if verification:
+        verification_labels = {
+            "verified": "Đã kiểm chứng",
+            "unverified": "Chưa kiểm chứng",
+            "not_generated": "Không dùng Gemini",
+        }
+        label = verification_labels.get(verification.get("status"), "Chưa có trạng thái")
+        reason = f" · {verification['reason']}" if verification.get("reason") else ""
+        summary_blocks.insert(
+            1,
+            f"Kiểm chứng số liệu diễn giải: {label} · "
+            f"{verification.get('attempts', 0)} lượt Gemini · "
+            f"run_id: {', '.join(map(str, verification.get('source_run_ids', []))) or '—'}{reason}",
+        )
 
     seu = report_data["seu_analysis"]
     seu_blocks: list[_ReportBlock] = [
@@ -691,42 +834,264 @@ def render_markdown(report_data: dict[str, Any], interpretation: str) -> str:
     return "\n\n".join(blocks) + "\n"
 
 
-def render_docx(report_data: dict[str, Any], interpretation: str) -> bytes:
-    """Kết xuất tài liệu Word với tiêu đề bảng lặp qua các trang."""
-    document = Document()
-    document.core_properties.title = REPORT_TITLE
-    document.core_properties.language = "vi-VN"
+def _report_kpis(report_data: dict[str, Any]) -> list[dict[str, str]]:
+    metadata = report_data.get("metadata", {})
+    enpi = report_data.get("enpi_analysis", {}).get("result", {})
+    return [
+        {"label": "Tổng điện năng", "value": f"{_format_number(metadata.get('total_kwh'))} kWh"},
+        {"label": "Số dòng", "value": _format_number(metadata.get("rows"), 0)},
+        {"label": "EnPI", "value": f"{_format_number(enpi.get('kwh_per_ton'))} kWh/tấn"},
+        {
+            "label": "Ngưỡng SEU",
+            "value": _format_percent(report_data.get("seu_analysis", {}).get("threshold")),
+        },
+    ]
+
+
+def _report_opportunities(report_data: dict[str, Any]) -> list[dict[str, str]]:
+    plan = report_data.get("action_plan", {})
+    status_by_name = {
+        str(item.get("name")): "Đã duyệt"
+        for item in plan.get("approved", [])
+    }
+    status_by_name.update({str(item.get("name")): "Chờ duyệt" for item in plan.get("waiting_for_approval", [])})
+    status_by_name.update({str(item.get("name")): "Đã từ chối" for item in plan.get("rejected", [])})
+    source = next(
+        (
+            run.get("result")
+            for run in report_data.get("tool_runs", [])
+            if run.get("tool") == "list_opportunities" and isinstance(run.get("result"), list)
+        ),
+        [],
+    )
+    rows = []
+    for item in source:
+        rows.append(
+            {
+                "name": _document_text(str(item.get("name", "—"))),
+                "saved_kwh": _format_number(item.get("saved_kwh")),
+                "saved_vnd": _format_number(item.get("saved_vnd"), 0),
+                "co2_tonnes": _format_number(item.get("co2_tonnes")),
+                "method": _document_text(str(item.get("estimation_method", item.get("method", "—")))),
+                "status": status_by_name.get(str(item.get("name")), "Chờ duyệt"),
+                "assumption": _document_text(str(item.get("assumption", ""))),
+            }
+        )
+    return rows
+
+
+def _report_seu_rows(report_data: dict[str, Any]) -> list[dict[str, str]]:
+    return [
+        {
+            "item": _document_text(str(item.get("item", "—"))),
+            "kwh": _format_number(item.get("kwh")),
+            "share": _format_percent(item.get("share")),
+            "cumulative": _format_percent(item.get("cum")),
+            "is_seu": "Có" if item.get("is_seu") else "Không",
+        }
+        for item in report_data.get("seu_analysis", {}).get("items", [])
+    ]
+
+
+def _detail_sections(report_data: dict[str, Any], interpretation: str) -> list[dict[str, Any]]:
+    omitted = {
+        "Phạm vi phân tích", "Tóm tắt điều hành", "Phân tích SEU", "Kế hoạch hành động",
+        "Giả định và hạn chế", "Run IDs",
+    }
+    sections = []
+    for heading, blocks in _report_sections(report_data, interpretation):
+        if heading in omitted:
+            continue
+        paragraphs = []
+        for block in blocks:
+            if isinstance(block, _Table):
+                paragraphs.extend(
+                    " · ".join(map(_document_text, row)) for row in [block.headers, *block.rows]
+                )
+            elif isinstance(block, list):
+                paragraphs.extend(_document_text(str(item)) for item in block)
+            else:
+                paragraphs.append(_document_text(str(block)))
+        sections.append({"heading": heading, "paragraphs": paragraphs})
+    return sections
+
+
+def _report_template_context(
+    report_data: dict[str, Any], interpretation: str, *, store: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    metadata = report_data.get("metadata", {})
+    verification = report_data.get("interpretation_verification", {})
+    verification_labels = {
+        "verified": "Đã kiểm chứng",
+        "unverified": "Chưa kiểm chứng",
+        "not_generated": "Không dùng Gemini",
+    }
+    logo: Any = ""
+    logo_path = (store or {}).get("report_logo_path")
+    if logo_path:
+        path = Path(str(logo_path))
+        if path.is_file():
+            template = DocxTemplate(str(REPORT_DOCX_TEMPLATE))
+            logo = InlineImage(template, str(path), width=Mm(32))
+        else:
+            template = None
+    else:
+        template = None
+
+    context = {
+        "title": REPORT_TITLE,
+        "project_name": _document_text(str(metadata.get("project_name") or "Dự án")),
+        "project_id": _document_text(str(metadata.get("project_id") or "—")),
+        "date_start": _document_text(str(metadata.get("date_start") or "—")),
+        "date_end": _document_text(str(metadata.get("date_end") or "—")),
+        "generated_at": _document_text(str(metadata.get("generated_at_utc") or "—")),
+        "source_file": _document_text(str(metadata.get("source_file") or "—")),
+        "source_sheet": _document_text(str(metadata.get("source_sheet") or "—")),
+        "source_sha256": _document_text(str(metadata.get("source_sha256") or "—")),
+        "interpretation": _document_text(interpretation),
+        "verification_status": verification_labels.get(verification.get("status"), "Chưa có trạng thái"),
+        "verification_attempts": str(verification.get("attempts", 0)),
+        "verification_run_ids": ", ".join(map(str, verification.get("source_run_ids", []))) or "—",
+        "verification_reason": _document_text(str(verification.get("reason") or "")),
+        "kpis": _report_kpis(report_data),
+        "seu_rows": _report_seu_rows(report_data),
+        "opportunities": _report_opportunities(report_data),
+        "assumptions": [
+            _document_text(str(item)) for item in report_data.get("assumptions_and_limitations", [])
+        ],
+        "details": _detail_sections(report_data, interpretation),
+        "run_ids": [str(run_id) for run_id in report_data.get("run_ids", [])],
+        "logo": logo,
+    }
+    if template is not None:
+        context["_template"] = template
+    return context
+
+
+def render_docx(
+    report_data: dict[str, Any], interpretation: str, store: dict[str, Any] | None = None
+) -> bytes:
+    """Render the editable Word template with docxtpl and report context."""
+    context = _report_template_context(report_data, interpretation, store=store)
+    template = context.pop("_template", None) or DocxTemplate(str(REPORT_DOCX_TEMPLATE))
+    template.render(context, autoescape=True)
+    template.core_properties.title = REPORT_TITLE
+    template.core_properties.language = "vi-VN"
     generated_at_utc = report_data.get("metadata", {}).get("generated_at_utc")
     if generated_at_utc:
         generated_at = datetime.fromisoformat(generated_at_utc)
-        document.core_properties.created = generated_at
-        document.core_properties.modified = generated_at
-    document.add_heading(REPORT_TITLE, 0)
-
-    for heading, section in _report_sections(report_data, interpretation):
-        document.add_heading(heading, 1)
-        for block in section:
-            if isinstance(block, _Table):
-                if not block.rows:
-                    document.add_paragraph("Chưa có dữ liệu.")
-                    continue
-                table = document.add_table(rows=1, cols=len(block.headers))
-                table.style = "Light Shading Accent 1"
-                table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
-                for cell, header in zip(table.rows[0].cells, block.headers):
-                    cell.text = header
-                for row in block.rows:
-                    for cell, text in zip(table.add_row().cells, row):
-                        cell.text = _document_text(text)
-            elif isinstance(block, list):
-                for line in block:
-                    document.add_paragraph(_document_text(line), style="List Bullet")
-            else:
-                document.add_paragraph(_document_text(block))
-
+        template.core_properties.created = generated_at
+        template.core_properties.modified = generated_at
     buffer = BytesIO()
-    document.save(buffer)
+    template.save(buffer)
     return buffer.getvalue()
+
+
+def _report_plotly_figures(report_data: dict[str, Any], store: dict[str, Any]) -> dict[str, go.Figure]:
+    figures: dict[str, go.Figure] = {}
+    seu_items = report_data.get("seu_analysis", {}).get("items", [])
+    if seu_items:
+        from plotly.subplots import make_subplots
+
+        figure = make_subplots(specs=[[{"secondary_y": True}]])
+        names = [str(item.get("item", "—")) for item in seu_items]
+        figure.add_bar(x=names, y=[item.get("kwh", 0) for item in seu_items], name="Điện năng (kWh)")
+        figure.add_scatter(
+            x=names,
+            y=[100 * float(item.get("cum", 0)) for item in seu_items],
+            name="Tích lũy (%)",
+            mode="lines+markers",
+            secondary_y=True,
+        )
+        figure.update_yaxes(title_text="kWh", secondary_y=False)
+        figure.update_yaxes(title_text="Tích lũy (%)", range=[0, 100], secondary_y=True)
+        figure.update_layout(title="Pareto SEU", template="plotly_white", legend_orientation="h")
+        figures["seu"] = figure
+
+    balance = report_data.get("energy_balance", {}).get("result", {})
+    breakdown = balance.get("seu_breakdown", []) if balance.get("available") else []
+    if breakdown:
+        figure = go.Figure(
+            go.Bar(
+                x=[str(item.get("use", "—")) for item in breakdown],
+                y=[item.get("gj", 0) for item in breakdown],
+                marker_color="#148a79",
+            )
+        )
+        figure.update_layout(title="Cân bằng năng lượng theo hạng mục", yaxis_title="GJ", template="plotly_white")
+        figures["energy_balance"] = figure
+
+    baseline = report_data.get("energy_baseline", {}).get("result", {})
+    if not baseline:
+        baseline = store.get("analysis_results", {}).get("energy_baseline", {}).get("result", {})
+    baseline_summary = baseline.get("summary", {}) if "error" not in baseline else {}
+    if baseline_summary.get("actual_kwh") is not None and baseline_summary.get("expected_kwh") is not None:
+        figure = go.Figure(
+            go.Bar(
+                x=["Điện đo", "Đường cơ sở chuẩn hóa"],
+                y=[baseline_summary["actual_kwh"], baseline_summary["expected_kwh"]],
+                marker_color=["#148a79", "#e89b3c"],
+            )
+        )
+        figure.update_layout(title="M&V · điện đo và đường cơ sở", yaxis_title="kWh", template="plotly_white")
+        figures["baseline"] = figure
+    return figures
+
+
+def _plotly_svg_data_uri(figure: go.Figure) -> str:
+    try:
+        svg = figure.to_image(format="svg", width=1200, height=620, scale=1)
+    except Exception as exc:
+        raise RuntimeError(
+            "Không thể kết xuất biểu đồ bằng Kaleido. Cài Chrome/Chromium và thử xuất PDF lại."
+        ) from exc
+    return "data:image/svg+xml;base64," + base64.b64encode(svg).decode("ascii")
+
+
+def _html_sections(report_data: dict[str, Any], interpretation: str) -> list[dict[str, Any]]:
+    sections = []
+    for heading, blocks in _report_sections(report_data, interpretation):
+        rendered_blocks = []
+        for block in blocks:
+            if isinstance(block, _Table):
+                rendered_blocks.append({"kind": "table", "headers": block.headers, "rows": block.rows})
+            elif isinstance(block, list):
+                rendered_blocks.append({"kind": "list", "items": block})
+            else:
+                rendered_blocks.append({"kind": "text", "text": str(block)})
+        sections.append({"heading": heading, "blocks": rendered_blocks})
+    return sections
+
+
+def render_pdf(report_data: dict[str, Any], store: dict[str, Any]) -> bytes:
+    """Render printable HTML and embedded Plotly SVG charts as a PDF."""
+    figures = _report_plotly_figures(report_data, store)
+    charts = {name: _plotly_svg_data_uri(figure) for name, figure in figures.items()}
+    interpretation = str(report_data.get("interpretation", FIXED_INTERPRETATION))
+    environment = Environment(
+        loader=FileSystemLoader(REPORT_TEMPLATE_DIR),
+        autoescape=select_autoescape(("html", "xml")),
+    )
+    html = environment.get_template(REPORT_HTML_TEMPLATE).render(
+        title=REPORT_TITLE,
+        metadata=report_data.get("metadata", {}),
+        kpis=_report_kpis(report_data),
+        seu_rows=_report_seu_rows(report_data),
+        opportunities=_report_opportunities(report_data),
+        assumptions=report_data.get("assumptions_and_limitations", []),
+        interpretation=interpretation,
+        interpretation_verification=report_data.get("interpretation_verification", {}),
+        charts=charts,
+        sections=_html_sections(report_data, interpretation),
+    )
+    try:
+        from weasyprint import HTML
+    except (ImportError, OSError) as exc:
+        raise RuntimeError(
+            "WeasyPrint cần thư viện Pango trên máy. Trên Windows, cài Pango bằng MSYS2 "
+            "đặt WEASYPRINT_DLL_DIRECTORIES trỏ tới thư mục ucrt64\\bin rồi khởi động lại ứng dụng."
+        ) from exc
+    return HTML(string=html, base_url=str(REPORT_TEMPLATE_DIR)).write_pdf()
 
 
 def render_report_json(report_data: dict[str, Any]) -> str:

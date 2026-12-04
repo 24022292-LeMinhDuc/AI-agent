@@ -1,4 +1,4 @@
-"""Tính đường cơ sở điện năng và chênh lệch chuẩn hóa theo ngày."""
+"""Đường cơ sở điện năng và chênh lệch chuẩn hóa theo ngày, giờ hoặc ca."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import t
 
-from project_config import config_number
+from project_config import config_number, load_project_config
 from tools import finite_readings, reporting_timestamps, resolve_measurement_rows
 
 BASELINE_DRIVER_LABELS = {
@@ -27,9 +27,10 @@ BASELINE_DRIVER_LABELS = {
     "occupancy_pct": "Tỷ lệ lấp đầy (%)",
 }
 BASELINE_DRIVERS = tuple(BASELINE_DRIVER_LABELS)
-BASELINE_MODEL_TYPES = ("ols", "3pc", "3ph", "4p", "5p", "auto")
+BASELINE_MODEL_TYPES = ("ols", "3pc", "3ph", "4p", "5p", "towt", "auto")
 DEFAULT_HDD_BASE_TEMP_C = 18.0
 MV_DEFAULTS: dict[str, Any] = {
+    "hourly": {"max_cv_rmse_pct": 30.0, "max_abs_nmbe_pct": 10.0},
     "daily": {"max_cv_rmse_pct": 25.0, "max_abs_nmbe_pct": 10.0},
     "monthly": {"max_cv_rmse_pct": 15.0, "max_abs_nmbe_pct": 5.0},
     "max_p_value": 0.05,
@@ -37,6 +38,83 @@ MV_DEFAULTS: dict[str, Any] = {
     "confidence_level": 0.90,
 }
 _TEMPERATURE_DRIVERS = ("cdd", "hdd")
+_DAY = pd.Timedelta(days=1)
+_HOUR = pd.Timedelta(hours=1)
+
+
+@dataclass
+class _Sampling:
+    granularity: str
+    per_day: int
+    shifts: pd.Series | None = None  # thời lượng ca theo mốc bắt đầu trong ngày
+
+    def durations(self, times: pd.DatetimeIndex) -> pd.TimedeltaIndex:
+        if self.shifts is not None:
+            return pd.TimedeltaIndex(self.shifts.loc[times - times.normalize()])
+        return pd.TimedeltaIndex(np.full(len(times), (_DAY / self.per_day).to_timedelta64()))
+
+
+def _sampling_schedule(
+    recorded: pd.Series, baseline: tuple[date, date], reporting: tuple[date, date], granularity: str,
+) -> _Sampling:
+    if granularity in ("daily", "monthly"):
+        return _Sampling(granularity, 1)
+    days = recorded.dt.normalize()
+    train = recorded[days.between(*map(pd.Timestamp, baseline))].drop_duplicates().sort_values()
+    report = recorded[days.between(*map(pd.Timestamp, reporting))].drop_duplicates()
+    if granularity == "hourly":
+        selected = pd.concat([train, report])
+        if (selected - selected.dt.floor("h")).nunique() > 1 or not train.diff().eq(_HOUR).any():
+            raise ValueError("M&V theo giờ cần dữ liệu theo bước 1 giờ, cùng mốc phút, có thể thiếu khoảng đo.")
+        if len(report) > 1 and report.dt.time.nunique() == 1:
+            raise ValueError("Kỳ báo cáo chỉ có một mốc cố định mỗi ngày. Cần số đo kWh theo giờ.")
+        return _Sampling(granularity, 24)
+
+    starts = pd.TimedeltaIndex((train - train.dt.normalize()).unique()).sort_values()
+    if len(starts) < 2 or not train.dt.normalize().duplicated().any():
+        raise ValueError("Cần nhiều mốc bắt đầu ca trong cùng ngày của kỳ cơ sở.")
+    ends = starts[1:].append(pd.TimedeltaIndex([starts[0] + _DAY]))
+    durations = pd.Series(ends - starts, index=starts)
+    if durations.min() < _HOUR or durations.max() <= _HOUR:
+        raise ValueError("Cần số đo điện theo ca và các mốc bắt đầu ca lặp lại theo ngày.")
+    if not (report - report.dt.normalize()).isin(starts).all():
+        raise ValueError("Mốc bắt đầu ca kỳ báo cáo nằm ngoài lịch ca kỳ cơ sở.")
+    return _Sampling(granularity, len(starts), durations)
+
+
+@dataclass
+class _Towt:
+    slots: np.ndarray
+    occupied: np.ndarray
+    knots: dict[str, tuple[float, ...]]
+
+    def schedule_note(self) -> str:
+        note = (f"Mã giờ tuần tính từ 0 lúc 00:00 thứ Hai theo giờ địa phương. "
+                f"Hệ số chặn dùng khung giờ tham chiếu {self.slots[0]}. ")
+        if "occupied" in self.knots:
+            return note + "Các mã giờ dùng đường nhiệt occupied gồm " + ", ".join(map(str, self.occupied)) + "."
+        return note + "Các khung giờ dùng chung đường nhiệt."
+
+    def features(self, sample: pd.DataFrame, drivers: list[str]) -> pd.DataFrame:
+        """Dùng lịch và các điểm gãy đã khớp cho cả hai kỳ."""
+        slots = _week_hours(sample.index)
+        temp = sample["temp_c"].to_numpy()
+        data = {col: sample[col].to_numpy() for col in drivers}
+        # Khung giờ có mã nhỏ nhất trong mẫu là mức tham chiếu của hệ số chặn.
+        data.update({f"week_hour_{slot:03d}": slots == slot for slot in self.slots[1:]})
+        occupied = np.isin(slots, self.occupied)
+        for regime, knots in self.knots.items():
+            active = np.ones(len(temp), dtype=bool) if regime == "all" else (
+                occupied if regime == "occupied" else ~occupied
+            )
+            data[f"{regime}_temp_c"] = np.where(active, temp, 0.)
+            for knot in knots:
+                data[f"{regime}_above_{knot:g}F"] = np.where(active, np.maximum(temp - (knot - 32) / 1.8, 0.), 0.)
+        return pd.DataFrame(data, index=sample.index, dtype=float)
+
+
+def _week_hours(index: pd.DatetimeIndex) -> np.ndarray:
+    return (index.day_of_week * 24 + index.hour).to_numpy()
 
 
 @dataclass
@@ -48,6 +126,7 @@ class _Fit:
     beta: np.ndarray
     residual: np.ndarray
     condition_number: float
+    towt: _Towt | None = None
 
     @property
     def sse(self) -> float:
@@ -72,18 +151,19 @@ def _period_dates(start: str, end: str) -> tuple[date, date]:
     return first, last
 
 
-def _daily_samples(
+def _interval_samples(
     source: pd.DataFrame,
     period: tuple[date, date],
     meters: list[str],
     drivers: list[str],
+    schedule: _Sampling,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Chọn các ngày đo có đầy đủ điện năng và biến liên quan của một kỳ."""
+    """Ghép điện và biến điều chỉnh tại cùng mốc, chỉ lấy các khoảng đủ số đo."""
     first, last = period
     days = source["timestamp"].dt.normalize()
     sample = source.loc[days.between(pd.Timestamp(first), pd.Timestamp(last))].copy()
     unique_times = sample["timestamp"].drop_duplicates()
-    if unique_times.dt.normalize().duplicated().any():
+    if schedule.per_day == 1 and unique_times.dt.normalize().duplicated().any():
         raise ValueError(
             "Mô hình cần dữ liệu theo ngày. Có ngày chứa nhiều mốc đo riêng biệt."
         )
@@ -94,7 +174,10 @@ def _daily_samples(
     complete = values.drop(columns="temp_c", errors="ignore").ge(0).all(axis=1)
     if "temp_c" in drivers:
         complete &= values["temp_c"].between(-100, 70)
-    for driver, upper_bound in (("operating_hours", 24), ("outdoor_humidity_pct", 100), ("occupancy_pct", 100)):
+    if "operating_hours" in drivers:
+        lengths = schedule.durations(pd.DatetimeIndex(observations["timestamp"])) / _HOUR
+        complete &= values["operating_hours"].le(lengths)
+    for driver, upper_bound in (("outdoor_humidity_pct", 100), ("occupancy_pct", 100)):
         if driver in drivers:
             complete &= values[driver].le(upper_bound)
     if "floor_area_m2" in drivers:
@@ -103,12 +186,11 @@ def _daily_samples(
     complete &= np.isfinite(totals)
     matched = values.loc[complete, drivers].copy()
     matched["actual_kwh"] = totals.loc[complete].to_numpy()
-    matched.index = pd.DatetimeIndex(
-        observations.loc[complete, "timestamp"].dt.normalize(), name="day"
-    )
+    times = observations.loc[complete, "timestamp"]
+    matched.index = pd.DatetimeIndex(times if schedule.per_day > 1 else times.dt.normalize(), name="timestamp")
     matched = matched.sort_index()
 
-    expected = (last - first).days + 1
+    expected = ((last - first).days + 1) * schedule.per_day
     observed = len(unique_times)
     eligible = len(matched)
     return matched, {
@@ -132,7 +214,7 @@ def _fit_linear(
     parameters = len(features) + 1
     if n <= parameters + breakpoints:
         raise ValueError(
-            f"Cần ít nhất {parameters + breakpoints + 1} ngày hợp lệ trong kỳ cơ sở cho các biến đã chọn."
+            f"Cần ít nhất {parameters + breakpoints + 1} khoảng đo hợp lệ trong kỳ cơ sở cho các biến đã chọn."
         )
     try:
         with np.errstate(over="raise", invalid="raise", divide="raise"):
@@ -166,6 +248,53 @@ def _features(
     return features
 
 
+def _temperature_knots(temp: np.ndarray) -> tuple[float, ...]:
+    """Giữ các điểm gãy °F của LBNL có ít nhất 20 quan sát mỗi đoạn."""
+    fahrenheit = temp * 1.8 + 32
+    lower = -np.inf
+    knots = []
+    for knot in (40, 55, 65, 75, 90):
+        if np.count_nonzero((fahrenheit >= lower) & (fahrenheit < knot)) >= 20 and np.count_nonzero(fahrenheit > knot) >= 20:
+            knots.append(knot)
+            lower = knot
+    return tuple(knots)
+
+
+def _towt_fit(sample: pd.DataFrame, drivers: list[str]) -> _Fit:
+    """Khớp hiệu ứng giờ trong tuần và đường nhiệt liên tục trên riêng kỳ cơ sở."""
+    temp = sample["temp_c"].to_numpy()
+    if len(np.unique(temp)) < 2:
+        raise ValueError("TOWT cần nhiệt độ biến thiên trong kỳ cơ sở.")
+    y = sample["actual_kwh"].to_numpy()
+    hours = _week_hours(sample.index)
+    slots, inverse = np.unique(hours, return_inverse=True)
+    # Quy tắc LBNL: hồi quy thời tiết dự đoán thấp hơn thực đo ở >65% lần quan sát.
+    weather = np.column_stack((np.ones(len(temp)), np.minimum(temp - 10., 0.), np.maximum(temp - (65 - 32) / 1.8, 0.)))
+    residual = y - weather @ np.linalg.lstsq(weather, y, rcond=None)[0]
+    occupied = slots[np.bincount(inverse, weights=residual > 0) / np.bincount(inverse) > .65]
+    active = np.isin(hours, occupied)
+    candidates = []
+    if active.any() and not active.all() and all(np.ptp(t) > 0 for t in (temp[active], temp[~active])):
+        candidates.append({"occupied": _temperature_knots(temp[active]), "unoccupied": _temperature_knots(temp[~active])})
+    pooled = _temperature_knots(temp)
+    if pooled:
+        candidates.append({"all": pooled})
+    candidates.append({"all": ()})
+    # Nếu không tách được các hệ số theo chế độ hoặc theo đoạn, thử đường nhiệt đơn giản hơn.
+    fit_error = None
+    for knots in candidates:
+        spec = _Towt(slots, occupied, knots)
+        x = spec.features(sample, drivers)
+        try:
+            fit = _fit_linear(list(x), x.to_numpy(), y)
+        except ValueError as exc:
+            fit_error = exc
+            continue
+        fit.towt = spec
+        return fit
+    raise ValueError(f"Không thể khớp lịch tuần và nhiệt độ trong kỳ cơ sở. {fit_error}") from fit_error
+
+
 def _physical_slopes(fit: _Fit) -> bool:
     thermal = {*_TEMPERATURE_DRIVERS, "heating_degree_c", "cooling_degree_c"}
     return all(value >= 0 for name, value in zip(fit.features, fit.beta[1:]) if name in thermal)
@@ -176,7 +305,7 @@ def _change_point_fit(
 ) -> tuple[_Fit, dict[str, float]]:
     temperature = sample["temp_c"].to_numpy()
     if not len(temperature):
-        raise ValueError("Kỳ cơ sở chưa có ngày đủ số đo nhiệt độ cho Change-Point.")
+        raise ValueError("Kỳ cơ sở chưa có khoảng đo đủ số liệu nhiệt độ cho Change-Point.")
     lower, upper = np.quantile(temperature, [0.1, 0.9])
     first = int(np.ceil(lower * 2))
     last = int(np.floor(upper * 2))
@@ -290,12 +419,14 @@ def _coefficient_tests(fit: _Fit, coefficients: dict[str, float], max_p: float) 
 
 
 def _standard_limits(overrides: Mapping[str, Any] | None, granularity: str) -> dict[str, float]:
-    if granularity not in ("daily", "monthly"):
-        raise ValueError("Độ phân giải kiểm định phải là daily hoặc monthly.")
+    if granularity == "shift":
+        granularity = "daily"  # Kiểm định trên tổng của các ngày đủ ca.
+    if granularity not in ("hourly", "daily", "monthly"):
+        raise ValueError("Độ phân giải kiểm định phải là hourly, shift, daily hoặc monthly.")
     if overrides is None:
         overrides = {}
     if not isinstance(overrides, Mapping) or not isinstance(overrides.get(granularity, {}), Mapping):
-        raise ValueError(f"Cấu hình 'mv_standards.{granularity}' cần là một bảng.")
+        raise TypeError(f"Cấu hình 'mv_standards.{granularity}' cần là một bảng.")
     defaults: dict[str, float] = {
         **MV_DEFAULTS[granularity],
         **{name: MV_DEFAULTS[name] for name in ("max_p_value", "max_vif", "confidence_level")},
@@ -312,16 +443,17 @@ def _standard_limits(overrides: Mapping[str, Any] | None, granularity: str) -> d
 
 def _ashrae_check(
     sample: pd.DataFrame, fit: _Fit, model: dict[str, Any], coefficients: list[dict[str, Any]],
-    granularity: str, limits: dict[str, float],
+    schedule: _Sampling, limits: dict[str, float],
 ) -> dict[str, Any]:
+    granularity = schedule.granularity
     y = sample["actual_kwh"].to_numpy()
     residual = fit.residual
     parameters = len(y) - model["degrees_of_freedom"]
-    if granularity == "monthly":
-        months = sample.index.to_period("M")
-        groups = pd.DataFrame({"actual": y, "residual": residual}, index=months).groupby(level=0)
-        complete = groups.size()
-        complete = complete.eq(complete.index.days_in_month)
+    if granularity in ("monthly", "shift"):
+        periods = sample.index.to_period("M" if granularity == "monthly" else "D")
+        groups = pd.DataFrame({"actual": y, "residual": residual}, index=periods).groupby(level=0)
+        counts = groups.size()
+        complete = counts.eq(counts.index.days_in_month if granularity == "monthly" else schedule.per_day)
         y, residual = groups.sum().loc[complete].to_numpy().T
     cvrmse, nmbe = _fit_metrics(y, residual, len(y) - parameters)
     cv_pass = cvrmse is not None and cvrmse <= limits["max_cv_rmse_pct"]
@@ -340,10 +472,10 @@ def _ashrae_check(
 
 def _uncertainty(
     sample: pd.DataFrame, fit: _Fit, summary: dict[str, float | None], reporting_rows: int,
-    confidence: float,
+    confidence: float, schedule: _Sampling,
 ) -> dict[str, Any]:
     """Ước lượng bất định mô hình theo ASHRAE 14-2023 Phụ lục B, B-27 và B-30–B-33."""
-    adjacent = np.diff(sample.index.values) == np.timedelta64(1, "D")
+    adjacent = sample.index[1:] - sample.index[:-1] == schedule.durations(sample.index[:-1])
     before, after = fit.residual[:-1][adjacent], fit.residual[1:][adjacent]
     mean_y = float(sample["actual_kwh"].mean())
     rho = None
@@ -383,11 +515,12 @@ def _uncertainty(
     return result
 
 
-def _apply_adjustments(paired: pd.DataFrame, adjustments: list[dict] | None) -> list[dict[str, Any]]:
+def _apply_adjustments(paired: pd.DataFrame, adjustments: list[dict] | None, schedule: _Sampling) -> list[dict[str, Any]]:
     paired["nra_kwh"] = 0.0
     if adjustments is not None and not isinstance(adjustments, list):
         raise ValueError("NRA phải là một danh sách.")
     applied = []
+    days = paired.index.normalize()
     for adjustment in adjustments or []:
         if not isinstance(adjustment, dict) or set(adjustment) != {
             "start_date", "end_date", "delta_kwh_per_day", "reason",
@@ -400,10 +533,23 @@ def _apply_adjustments(paired: pd.DataFrame, adjustments: list[dict] | None) -> 
         if isinstance(delta, bool) or not isinstance(delta, (int, float)) or not isfinite(delta):
             raise ValueError("Điều chỉnh NRA phải là số kWh/ngày hữu hạn.")
         delta = float(delta)
-        applies = (paired.index >= pd.Timestamp(first)) & (paired.index <= pd.Timestamp(last))
-        paired.loc[applies, "nra_kwh"] += delta
+        applies = (days >= pd.Timestamp(first)) & (days <= pd.Timestamp(last))
+        if schedule.shifts is None:
+            paired.loc[applies, "nra_kwh"] += delta / schedule.per_day
+            applied_days = days[applies].nunique()
+        else:
+            # Một ca đêm có thể chỉ giao một phần với các ngày của NRA.
+            end = paired.index + schedule.durations(paired.index)
+            left = np.maximum(paired.index, pd.Timestamp(first))
+            right = np.minimum(end, pd.Timestamp(last) + _DAY)
+            overlap = np.maximum((right - left) / _DAY, 0.)
+            paired["nra_kwh"] += delta * overlap
+            used = overlap > 0
+            first_days = pd.DatetimeIndex(left[used]).normalize()
+            last_days = (pd.DatetimeIndex(right[used]) - pd.Timedelta(nanoseconds=1)).normalize()
+            applied_days = first_days.union(last_days).nunique()
         applied.append({**adjustment, "delta_kwh_per_day": delta, "reason": reason.strip(),
-                        "applied_days": int(applies.sum())})
+                        "applied_days": applied_days})
     if not np.isfinite(paired["nra_kwh"]).all():
         raise ValueError("Điều chỉnh NRA vượt phạm vi tính toán.")
     return applied
@@ -434,6 +580,7 @@ def _totals(paired: pd.DataFrame) -> dict[str, float | None]:
 
 def _auto_fit(
     sample: pd.DataFrame, drivers: list[str], linear_drivers: list[str],
+    *, hourly: bool,
 ) -> tuple[_Fit, str, dict[str, float]]:
     candidates: list[tuple[_Fit, str, dict[str, float]]] = []
     y = sample["actual_kwh"].to_numpy()
@@ -442,6 +589,10 @@ def _auto_fit(
             if model_type == "ols":
                 balance: dict[str, float] = {}
                 fit = _fit_linear(drivers, sample[drivers].to_numpy(), y)
+            elif model_type == "towt":
+                if not hourly:
+                    continue
+                fit, balance = _towt_fit(sample, linear_drivers), {}
             else:
                 fit, balance = _change_point_fit(sample, linear_drivers, model_type)
         except ValueError:
@@ -476,8 +627,13 @@ def normalized_baseline(
     granularity: str = "daily",
     hdd_base_temp_c: float = DEFAULT_HDD_BASE_TEMP_C,
     mv_standards: Mapping[str, Any] | None = None,
+    project_id: str | None = None,
 ) -> dict[str, Any]:
-    """So sánh điện đo theo ngày với đường cơ sở chuẩn hóa theo điều kiện kỳ báo cáo."""
+    """So sánh điện từng khoảng đo với đường cơ sở chuẩn hóa tại điều kiện kỳ báo cáo."""
+    if project_id:
+        project_config = load_project_config(project_id)
+        hdd_base_temp_c = project_config.get("hdd_base_temp_c", hdd_base_temp_c)
+        mv_standards = project_config.get("mv_standards", mv_standards)
     baseline_period = _period_dates(baseline_start, baseline_end)
     reporting_period = _period_dates(reporting_start, reporting_end)
     if baseline_period[1] >= reporting_period[0]:
@@ -485,6 +641,10 @@ def normalized_baseline(
     if model_type not in BASELINE_MODEL_TYPES:
         raise ValueError("Loại mô hình EnB không được hỗ trợ.")
     limits = _standard_limits(mv_standards, granularity)
+    hourly = granularity == "hourly"
+    if model_type == "towt" and not hourly:
+        raise ValueError("TOWT cần dữ liệu kWh theo giờ (hourly).")
+    unit = {"hourly": "giờ", "shift": "ca"}.get(granularity, "ngày")
 
     meter_cols = list(kwh_cols)
     driver_cols = list(drivers)
@@ -522,8 +682,9 @@ def normalized_baseline(
         raise ValueError("Cần mốc thời gian có số đo để chọn kỳ phân tích.")
     if baseline_period[0] < recorded.min().date() or reporting_period[1] > recorded.max().date():
         raise ValueError("Hai kỳ phải nằm trong phạm vi ngày của dữ liệu nguồn.")
-    baseline_sample, baseline_coverage = _daily_samples(
-        source, baseline_period, meter_cols, training_drivers
+    schedule = _sampling_schedule(recorded, baseline_period, reporting_period, granularity)
+    baseline_sample, baseline_coverage = _interval_samples(
+        source, baseline_period, meter_cols, training_drivers, schedule
     )
     balance: dict[str, float] = {}
     selected_model = model_type
@@ -534,9 +695,9 @@ def normalized_baseline(
     elif model_type == "auto":
         if "temp_c" in source:
             common_drivers = list(dict.fromkeys([*training_drivers, "temp_c"]))
-            common_sample, common_coverage = _daily_samples(source, baseline_period, meter_cols, common_drivers)
+            common_sample, common_coverage = _interval_samples(source, baseline_period, meter_cols, common_drivers, schedule)
             try:
-                fit, selected_model, balance = _auto_fit(common_sample, driver_cols, linear_drivers)
+                fit, selected_model, balance = _auto_fit(common_sample, driver_cols, linear_drivers, hourly=hourly)
             except ValueError:
                 if training_drivers == common_drivers:
                     raise
@@ -549,26 +710,32 @@ def normalized_baseline(
             if not _physical_slopes(fit):
                 raise ValueError("Không tìm được mô hình EnB tự động có hệ số nhiệt phù hợp vật lý.")
             selected_model = "ols"
+    elif model_type == "towt":
+        fit = _towt_fit(baseline_sample, linear_drivers)
     else:
         fit, balance = _change_point_fit(baseline_sample, linear_drivers, model_type)
 
-    fitted_drivers = linear_drivers if balance else driver_cols
+    fitted_drivers = [*linear_drivers, "temp_c"] if fit.towt is not None else (linear_drivers if balance else driver_cols)
     model = _model_diagnostics(baseline_sample, fit, fitted_drivers, selected_model, balance, hdd_base_temp_c)
     model["requested_model_type"] = model_type
     coefficients = _coefficient_tests(fit, model["coefficients"], limits["max_p_value"])
-    ashrae_check = _ashrae_check(baseline_sample, fit, model, coefficients, granularity, limits)
+    ashrae_check = _ashrae_check(baseline_sample, fit, model, coefficients, schedule, limits)
 
     range_columns = model["drivers"]
-    reporting_sample, reporting_coverage = _daily_samples(
-        source, reporting_period, meter_cols, range_columns
+    reporting_sample, reporting_coverage = _interval_samples(
+        source, reporting_period, meter_cols, range_columns, schedule
     )
 
     reporting_drivers = reporting_sample[range_columns]
     within_range = reporting_drivers.ge(baseline_sample[range_columns].min()).all(axis=1)
     within_range &= reporting_drivers.le(baseline_sample[range_columns].max()).all(axis=1)
+    if fit.towt is not None:
+        within_range &= np.isin(_week_hours(reporting_sample.index), fit.towt.slots)
     eligible = reporting_sample.loc[within_range].copy()
     with np.errstate(over="ignore", invalid="ignore"):
-        expected = fit.predict(_features(eligible, fitted_drivers, balance))
+        features = (fit.towt.features(eligible, linear_drivers) if fit.towt is not None
+                    else _features(eligible, fitted_drivers, balance))
+        expected = fit.predict(features)
     finite = np.isfinite(expected)
     # Triệt sai số dấu quanh 0 do phép khớp và phép nhân ma trận.
     rounding_tol = 32 * np.finfo(float).eps * baseline_sample["actual_kwh"].max()
@@ -576,7 +743,7 @@ def normalized_baseline(
     valid = finite & ~negative
     paired = eligible.loc[valid].copy()
     paired["expected_kwh"] = np.maximum(expected[valid], 0.0)
-    applied_nra = _apply_adjustments(paired, non_routine_adjustments)
+    applied_nra = _apply_adjustments(paired, non_routine_adjustments, schedule)
     reporting_coverage.update(
         eligible_rows=len(paired),
         coverage_pct=100.0 * len(paired) / reporting_coverage["expected_rows"],
@@ -596,26 +763,28 @@ def normalized_baseline(
             "nra_total_kwh": fsum(measured["nra_kwh"]),
         })
     summary = _totals(paired)
-    uncertainty = _uncertainty(baseline_sample, fit, summary, len(paired), limits["confidence_level"])
+    uncertainty = _uncertainty(baseline_sample, fit, summary, len(paired), limits["confidence_level"], schedule)
     fsu_90 = uncertainty["fsu_90_pct"]
     savings_kwh = summary["savings_kwh"]
     significant_savings = (
         fsu_90 is not None and fsu_90 < 50 and savings_kwh is not None and savings_kwh > 0
     )
-    daily_diff = paired["actual_kwh"] - paired["expected_kwh"] - paired["nra_kwh"]
-    cusum = daily_diff.cumsum()
+    differences = paired["actual_kwh"] - paired["expected_kwh"] - paired["nra_kwh"]
+    if granularity == "shift":
+        differences = differences.groupby(paired.index.normalize()).sum()
+    cusum = differences.cumsum()
     if not np.isfinite(cusum).all():
         raise ValueError("CUSUM vượt phạm vi tính toán.")
 
     warnings = []
     if baseline_coverage["eligible_rows"] < baseline_coverage["expected_rows"]:
-        warnings.append("Kỳ cơ sở thiếu ngày hoặc thiếu số đo hợp lệ; cần xem lại tính đại diện.")
+        warnings.append(f"Kỳ cơ sở thiếu {unit} hoặc thiếu số đo hợp lệ. Cần xem lại tính đại diện.")
     if reporting_coverage["eligible_rows"] < reporting_coverage["expected_rows"]:
-        warnings.append("Kết quả kỳ báo cáo chỉ gồm các ngày đủ điều kiện trong bảng độ phủ.")
+        warnings.append(f"Kết quả kỳ báo cáo chỉ gồm các {unit} đủ điều kiện trong bảng độ phủ.")
     if reporting_coverage["out_of_range_rows"]:
-        warnings.append("Đã loại ngày có biến liên quan ngoài khoảng quan sát của kỳ cơ sở.")
+        warnings.append(f"Đã loại {unit} có biến liên quan ngoài khoảng quan sát của kỳ cơ sở.")
     if reporting_coverage["negative_prediction_rows"] or reporting_coverage["invalid_prediction_rows"]:
-        warnings.append("Đã loại ngày có điện tham chiếu âm hoặc vượt phạm vi tính toán.")
+        warnings.append(f"Đã loại {unit} có điện tham chiếu âm hoặc vượt phạm vi tính toán.")
     if model["r2"] is None:
         warnings.append("Điện kỳ cơ sở không biến thiên, nên R² không xác định.")
     invalid_timestamp_rows = int(source["timestamp"].isna().sum())
@@ -624,7 +793,20 @@ def normalized_baseline(
     if any(not adjustment["applied_days"] for adjustment in applied_nra):
         warnings.append("Có NRA không giao với ngày đủ điều kiện của kỳ báo cáo.")
     if (paired["nra_kwh"] < -paired["expected_kwh"]).any():
-        warnings.append("Có ngày điện tham chiếu sau NRA âm. Cần xác minh lại điều chỉnh.")
+        warnings.append(f"Có {unit} điện tham chiếu sau NRA âm. Cần xác minh lại điều chỉnh.")
+
+    if hourly:
+        series = [
+            {"date": stamp.isoformat(), "actual_kwh": float(row.actual_kwh),
+             "expected_kwh": float(row.expected_kwh), "nra_kwh": float(row.nra_kwh),
+             "hourly_diff_kwh": float(diff), "cusum_kwh": float(total)}
+            for stamp, row, diff, total in zip(paired.index, paired.itertuples(), differences, cusum)
+        ]
+    else:
+        series = [
+            {"date": stamp.date().isoformat(), "daily_diff_kwh": float(diff), "cusum_kwh": float(total)}
+            for stamp, diff, total in zip(differences.index, differences, cusum)
+        ]
 
     return {
         "meter_columns": meter_cols,
@@ -638,18 +820,22 @@ def normalized_baseline(
         "statistically_significant_savings": significant_savings,
         "nra_total_kwh": fsum(paired["nra_kwh"]),
         "non_routine_adjustments": applied_nra,
-        "cusum_series": [
-            {"date": day.date().isoformat(), "daily_diff_kwh": float(diff), "cusum_kwh": float(total)}
-            for day, diff, total in zip(paired.index, daily_diff, cusum)
-        ],
+        "cusum_series": series,
         "summary": summary,
         "monthly": monthly,
         "warnings": warnings,
         "assumptions": [
-            "Mỗi dòng đủ điều kiện là một ngày đo và ranh giới đo giống nhau ở hai kỳ.",
+            f"Mỗi dòng đủ điều kiện là một {unit} đo và ranh giới đo giống nhau ở hai kỳ.",
+            *(["Mốc đo là đầu ca theo lịch lặp hằng ngày của kỳ cơ sở. Kiểm định dùng tổng của ngày đủ ca "
+               "và ngưỡng ngày của dự án. CUSUM gộp theo ngày bắt đầu ca."] if granularity == "shift" else []),
+            *(["TOWT dùng giờ địa phương trong tuần và hồi quy nhiệt độ tuyến tính từng đoạn "
+               "với trọng số bằng nhau cho các quan sát kỳ cơ sở.", fit.towt.schedule_note()]
+              if fit.towt is not None else []),
             "Điện tham chiếu lấy từ mô hình kỳ cơ sở với biến liên quan đo tại kỳ báo cáo.",
-            "NRA có dấu, cộng dồn khi trùng ngày và áp dụng trên các ngày báo cáo đủ dữ liệu.",
-            ("FSU theo ngày phản ánh bất định mô hình. Điểm gãy được giữ cố định khi tính FSU. "
+            {"hourly": "Mỗi giờ đủ dữ liệu nhận 1/24 mức NRA theo ngày. Các NRA trùng kỳ được cộng dồn.",
+             "shift": "NRA được phân bổ theo số giờ của mỗi ca đủ dữ liệu giao với ngày áp dụng."
+             }.get(granularity, "NRA có dấu, cộng dồn khi trùng ngày và áp dụng trên các ngày báo cáo đủ dữ liệu."),
+            (f"FSU theo {unit} phản ánh bất định mô hình. Điểm gãy được giữ cố định khi tính FSU. "
              "Sai số công tơ và bất định của NRA cần được đánh giá trong kế hoạch M&V."),
             "Kỳ cơ sở cần đại diện cho các chế độ vận hành và mùa liên quan.",
             ("Kết quả phản ánh chênh lệch theo mô hình. Cần đánh giá thay đổi vận hành và "

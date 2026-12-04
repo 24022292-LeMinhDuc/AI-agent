@@ -11,6 +11,7 @@ from streamlit.testing.v1 import AppTest
 
 import agent
 import db
+import gemini_service
 import mapping
 import tools
 
@@ -27,7 +28,7 @@ def test_analysis_and_mapping_are_reused_across_app_reruns(
         for name in (
             "suggest_mapping",
             "detect_unit_issues",
-            "aggregate_consumption",
+            "dashboard_analysis",
             "seu_pareto",
             "total_kwh",
             "enpi_regression",
@@ -37,7 +38,7 @@ def test_analysis_and_mapping_are_reused_across_app_reruns(
 
     for module, names in (
         (mapping, ("suggest_mapping", "detect_unit_issues")),
-        (tools, ("aggregate_consumption", "seu_pareto", "total_kwh", "enpi_regression")),
+        (tools, ("dashboard_analysis", "seu_pareto", "total_kwh", "enpi_regression")),
         (plotly.subplots, ("make_subplots",)),
     ):
         for name in names:
@@ -74,6 +75,7 @@ def test_analysis_and_mapping_are_reused_across_app_reruns(
         app.run()
 
     monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+    monkeypatch.setattr(gemini_service, "check_connection", lambda: gemini_service.ConnectionStatus("mock-model"))
     monkeypatch.setattr(
         agent,
         "ask",
@@ -92,7 +94,7 @@ def test_analysis_and_mapping_are_reused_across_app_reruns(
     assert counts == {
         "suggest_mapping": 1,
         "detect_unit_issues": 1,
-        "aggregate_consumption": 1,
+        "dashboard_analysis": 1,
         "seu_pareto": 1,
         "total_kwh": int(not has_total_meter),
         "enpi_regression": 1,

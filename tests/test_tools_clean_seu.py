@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 from pandas.testing import assert_frame_equal
 
 from tools import clean, seu_pareto
@@ -34,8 +35,8 @@ def test_clean_drops_sensor_errors_and_only_fills_short_gaps() -> None:
     }
 
 
-def test_clean_removes_values_over_three_times_p99() -> None:
-    """Kiểm tra số đo cực lớn bị loại theo phân vị 99."""
+def test_hampel_detects_edge_spike_with_zero_mad() -> None:
+    """Số đo cuối chuỗi lệch khỏi cửa sổ cục bộ có MAD bằng 0."""
     df = pd.DataFrame({"kwh_equipment": [10.0] * 100 + [1000.0]})
 
     cleaned, report = clean(df, ["kwh_equipment"])
@@ -90,3 +91,45 @@ def test_seu_keeps_unknown_and_zero_readings_distinct() -> None:
     assert not result["is_seu"].any()
     assert result.loc["kwh_lighting", "kwh"] == 0
     assert pd.isna(result.loc["kwh_chiller", "kwh"])
+
+
+@pytest.mark.parametrize("context", ["operating_status", "operating_hours"])
+def test_hampel_distinguishes_startup_idle_and_mid_shift_spikes(context):
+    dates = pd.date_range("2026-01-01", periods=90, freq="h")
+    off = np.arange(90) < 45
+    data = pd.DataFrame({"timestamp": dates, "kwh_motor": np.where(off, 2., 40.),
+                         context: np.where(off, "Nghỉ tuần", "Hoạt động") if context == "operating_status"
+                         else np.where(off, 0., 1.)})
+    data.loc[[20, 45, 61], "kwh_motor"] = [35., 180., 250.]
+    shuffled = data.sample(frac=1, random_state=12)
+    cleaned, report = clean(shuffled, ["kwh_motor"], max_interp_gap=0)
+    assert cleaned.index.equals(shuffled.index)
+    assert cleaned.loc[45, "kwh_motor"] == 180.
+    assert cleaned.loc[[20, 61], "kwh_motor"].isna().all()
+    assert report["kwh_motor"] == {"removed": 2, "interpolated": 0, "missing": 2}
+    assert cleaned.attrs["high_idle_load_intervals"]["kwh_motor"] == (dates[20].isoformat(),)
+
+
+def test_hampel_tracks_local_load_level():
+    values = [10.] * 60 + [1000.] * 60
+    values[30] = 20.
+    cleaned, report = clean(pd.DataFrame({"kwh_motor": values}), ["kwh_motor"])
+    assert report["kwh_motor"]["removed"] == 1
+    assert cleaned["kwh_motor"].tolist() == [10.] * 60 + [1000.] * 60
+
+
+@pytest.mark.parametrize(("limit", "filled"), [(0, 0), (2, 0), (3, 3), (4, 7)])
+def test_interpolation_fills_only_whole_bounded_gaps(limit, filled):
+    values = [None, 10, None, None, None, 14, None, None, None, None, 19, None]
+    df = pd.DataFrame({"kwh_motor": values, "kwh_total": values})
+    cleaned, report = clean(df, list(df), max_interp_gap=limit)
+    assert report["kwh_motor"]["interpolated"] == filled
+    assert cleaned["kwh_motor"].iloc[[0, -1]].isna().all()
+    assert cleaned["kwh_motor"].iloc[6:10].isna().all() == (limit < 4)
+    assert cleaned["kwh_total"].isna().equals(df["kwh_total"].isna())
+
+
+@pytest.mark.parametrize("limit", [-1, 1.5, True])
+def test_clean_rejects_invalid_gap_limit(limit):
+    with pytest.raises(ValueError, match="max_interp_gap"):
+        clean(pd.DataFrame(), [], max_interp_gap=limit)

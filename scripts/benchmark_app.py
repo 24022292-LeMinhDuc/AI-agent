@@ -33,6 +33,7 @@ def main() -> None:
     import tools
 
     root = ROOT_DIR
+    original_database_url = os.environ.pop("DATABASE_URL", None)
     original_db_path = db.DB_PATH
     original_api_key = os.environ.pop("GEMINI_API_KEY", None)
     originals: dict[tuple[object, str], Any] = {}
@@ -41,7 +42,7 @@ def main() -> None:
         for name in (
             "suggest_mapping",
             "detect_unit_issues",
-            "aggregate_consumption",
+            "dashboard_analysis",
             "seu_pareto",
             "total_kwh",
             "enpi_regression",
@@ -53,7 +54,7 @@ def main() -> None:
         try:
             for module, names in (
                 (mapping, ("suggest_mapping", "detect_unit_issues")),
-                (tools, ("aggregate_consumption", "seu_pareto", "total_kwh", "enpi_regression")),
+                (tools, ("dashboard_analysis", "seu_pareto", "total_kwh", "enpi_regression")),
                 (plotly.subplots, ("make_subplots",)),
             ):
                 for name in names:
@@ -123,6 +124,8 @@ def main() -> None:
             for (module, name), original in originals.items():
                 setattr(module, name, original)
             db.DB_PATH = original_db_path
+            if original_database_url is not None:
+                os.environ["DATABASE_URL"] = original_database_url
             if original_api_key is not None:
                 os.environ["GEMINI_API_KEY"] = original_api_key
 

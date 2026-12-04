@@ -208,6 +208,90 @@ def test_list_opportunities_annualizes_consumption_and_preserves_assumption() ->
     assert "GIẢ ĐỊNH" in result["assumption"]
 
 
+def test_tou_shift_opportunity_uses_measured_peak_share_and_price_spread() -> None:
+    df = pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(
+                ["2025-01-01 08:00", "2025-01-01 22:00", "2025-01-02 08:00", "2025-01-02 22:00"]
+            ),
+            "tariff_period": ["peak", "off_peak", "peak", "off_peak"],
+            "kwh_total": [100.0, 40.0, 60.0, 20.0],
+        }
+    )
+    item = {
+        "name": "Dịch tải",
+        "applies_to": "kwh_total",
+        "method": "tou_shift",
+        "shiftable_peak_fraction": 0.25,
+        "capex_vnd": 1_000_000,
+    }
+
+    result, = list_opportunities(
+        df, [item], {"peak": 3000, "normal": 2000, "off_peak": 1000}, 0.5
+    )
+
+    assert result["estimation_method"] == "measured"
+    assert result["base_kwh_annual"] == pytest.approx(40_150)
+    assert result["peak_kwh_annual"] == pytest.approx(29_200)
+    assert result["shifted_kwh_annual"] == pytest.approx(7_300)
+    assert result["saved_kwh"] == 0
+    assert result["saved_vnd"] == pytest.approx(14_600_000)
+
+
+def test_idle_load_opportunity_estimates_power_only_from_shutdown_rows() -> None:
+    df = pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2025-01-01", periods=4, freq="h"),
+            "operating_hours": [0.0, 0.0, 1.0, 1.0],
+            "kwh_compressed_air": [2.0, 4.0, 8.0, 8.0],
+        }
+    )
+    item = {
+        "name": "Rò rỉ khí nén",
+        "applies_to": "kwh_compressed_air",
+        "method": "idle_load",
+        "recoverable_idle_load_fraction": 0.5,
+        "capex_vnd": 1_000_000,
+    }
+
+    result, = list_opportunities(df, [item], 2000, 0.5)
+
+    assert result["estimation_method"] == "measured"
+    assert result["measured_idle_kw"] == pytest.approx(3.0)
+    assert result["idle_share_pct"] == pytest.approx(50.0)
+    assert result["base_kwh_annual"] == pytest.approx(13_140.0)
+    assert result["saved_kwh"] == pytest.approx(6_570.0)
+    assert result["saved_vnd"] == pytest.approx(13_140_000.0)
+
+
+def test_power_factor_opportunity_annualizes_measured_reactive_penalty() -> None:
+    df = pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(["2025-01-01", "2025-01-02"]),
+            "tariff_period": ["normal", "normal"],
+            "kwh_total": [1000.0, 1000.0],
+            "power_factor": [0.8, 0.95],
+        }
+    )
+    item = {
+        "name": "Bù công suất phản kháng",
+        "applies_to": "kwh_total",
+        "method": "power_factor_penalty",
+        "capex_vnd": 1_000_000,
+    }
+
+    result, = list_opportunities(
+        df, [item], {"peak": 3000, "normal": 3000, "off_peak": 3000}, 0.5,
+        config={"power_factor_penalty": {"min_pf": 0.9}},
+    )
+
+    assert result["estimation_method"] == "measured"
+    assert result["low_pf_records"] == 1
+    assert result["measured_penalty_vnd"] == pytest.approx(375_000)
+    assert result["saved_vnd"] == pytest.approx(68_437_500)
+    assert result["saved_kwh"] == 0.0
+
+
 def test_dashboard_intensity_uses_only_paired_complete_measurements() -> None:
     df = pd.DataFrame(
         {
@@ -533,3 +617,27 @@ def test_opportunity_rejects_boolean_inputs() -> None:
     """Tham số boolean không bị coi là số hợp lệ trong tính toán cơ hội."""
     with pytest.raises(ValueError, match="số hữu hạn"):
         opportunity("Bool tariff", 100.0, 0.1, True, 1000.0, None)
+
+
+def test_dashboard_and_seu_use_one_meter_boundary_across_batches():
+    dates = pd.date_range("2026-01-01", periods=33_000, freq="min")
+    rows = pd.DataFrame({"timestamp": dates, "kwh_total": np.nan, 'kwh_"motor': "2.5"})
+    # Công tơ tổng chỉ ghi nhận ở lô cuối. Một bản sao lô đầu nằm ở cuối tệp.
+    rows.loc[len(rows) - 1, "kwh_total"] = 5.
+    rows = pd.concat([rows, rows.iloc[[0]]], ignore_index=True)
+    meters = ["kwh_total", 'kwh_"motor']
+    dashboard = dashboard_analysis(rows, "day", meters, "2026-01-01", "2026-01-01", None)
+    assert dashboard["summary"]["total_source"] == "metered_total"
+    assert dashboard["summary"]["total_kwh"] is None
+    assert dashboard["summary"]["interval_quality"]["duplicate_rows_removed"] == 1
+    assert dashboard["aggregated"]['kwh_"motor'].tolist() == [1440 * 2.5]
+    assert seu_pareto(rows, meters, .8)["kwh"].tolist() == [33_000 * 2.5]
+
+
+@pytest.mark.parametrize("level", ["day", "week", "month"])
+def test_aggregate_consumption_preserves_pandas_period_timestamps(level):
+    dates = pd.Series(pd.date_range("2026-01-01", periods=3, freq="h").as_unit("ns"))
+    rows = pd.DataFrame({"timestamp": dates, "kwh_motor": 1.})
+    result = aggregate_consumption(rows, level, ["kwh_motor"])
+    expected = dates.dt.floor("D") if level == "day" else dates.dt.to_period({"week": "W-SUN", "month": "M"}[level]).dt.start_time
+    pd.testing.assert_series_equal(result["timestamp"], expected.drop_duplicates().rename("timestamp"))

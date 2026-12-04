@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
 from http.client import HTTPException
 from json import loads
 from math import isfinite
@@ -19,6 +20,7 @@ _VARIABLES = "temperature_2m,relative_humidity_2m"
 _DAILY_VARIABLES = "temperature_2m_mean,temperature_2m_min,temperature_2m_max,relative_humidity_2m_mean"
 _MAX_RESPONSE_BYTES = 512 * 1024
 _MAX_HISTORICAL_DAYS = 3660
+_HISTORICAL_CHUNK_DAYS = 366
 _ARCHIVE_LAG_DAYS = 5
 
 WEATHER_STATION_PRESETS: dict[str, tuple[float, float]] = {
@@ -69,6 +71,8 @@ class HistoricalWeatherSnapshot:
     longitude: float
     fetched_at: datetime
     daily: tuple[DailyWeatherReading, ...]
+    hourly: tuple[WeatherReading, ...] = ()
+    granularity: str = "daily"
 
 
 def _validate_coordinate(value: float, limit: int, name: str) -> None:
@@ -246,6 +250,129 @@ def _parse_daily_payload(body: bytes, *, source: str) -> tuple[str, tuple[DailyW
     except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
         raise WeatherAPIError("Open-Meteo trả dữ liệu thời tiết lịch sử không hợp lệ.") from exc
     return zone.key, tuple(readings)
+
+
+def _parse_hourly_archive_payload(body: bytes) -> tuple[str, tuple[WeatherReading, ...]]:
+    """Đọc chuỗi nhiệt độ và độ ẩm theo giờ từ Archive với múi giờ tại điểm đo."""
+    try:
+        payload = loads(body)
+        if not isinstance(payload, dict) or payload.get("error"):
+            raise ValueError("Phản hồi phải chứa dữ liệu cho một điểm.")
+        zone = ZoneInfo(payload["timezone"])
+        hourly = payload["hourly"]
+        stamps = hourly["time"]
+        temperatures = hourly["temperature_2m"]
+        humidities = hourly["relative_humidity_2m"]
+        if not all(isinstance(series, list) for series in (stamps, temperatures, humidities)) or not stamps:
+            raise ValueError("Cần có ít nhất một mốc thời tiết theo giờ.")
+
+        readings: list[WeatherReading] = []
+        previous_utc: datetime | None = None
+        for raw_stamp, temperature, humidity in zip(stamps, temperatures, humidities, strict=True):
+            if type(raw_stamp) is int:
+                stamp = _timestamp(raw_stamp, zone)
+            else:
+                stamp = datetime.fromisoformat(raw_stamp)
+                stamp = stamp.replace(tzinfo=zone) if stamp.tzinfo is None else stamp.astimezone(zone)
+            stamp_utc = stamp.astimezone(UTC)
+            if previous_utc is not None and stamp_utc <= previous_utc:
+                raise ValueError("Chuỗi thời gian theo giờ phải tăng dần.")
+            previous_utc = stamp_utc
+            readings.append(
+                WeatherReading(
+                    timestamp=stamp,
+                    temperature_c=_reading_value(temperature),
+                    humidity_pct=_reading_value(humidity),
+                )
+            )
+    except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
+        raise WeatherAPIError("Open-Meteo trả dữ liệu thời tiết lịch sử không hợp lệ.") from exc
+    return zone.key, tuple(readings)
+
+
+@lru_cache(maxsize=32)
+def _fetch_historical_weather_cached(
+    latitude: float, longitude: float, start_iso: str, end_iso: str, granularity: str
+) -> HistoricalWeatherSnapshot:
+    """Cache theo tọa độ, kỳ đo và độ phân giải; chia khoảng thành các request năm."""
+    first = date.fromisoformat(start_iso)
+    last = date.fromisoformat(end_iso)
+    timezone_name = "UTC"
+    daily_rows: dict[date, DailyWeatherReading] = {}
+    hourly_rows: dict[datetime, WeatherReading] = {}
+    cursor = first
+
+    while cursor <= last:
+        chunk_end = min(cursor + timedelta(days=_HISTORICAL_CHUNK_DAYS - 1), last)
+        variables = (
+            {"daily": _DAILY_VARIABLES}
+            if granularity == "daily"
+            else {"hourly": _VARIABLES, "timeformat": "unixtime"}
+        )
+        body = _fetch_payload(
+            _ARCHIVE_URL,
+            {
+                "latitude": latitude,
+                "longitude": longitude,
+                "start_date": cursor.isoformat(),
+                "end_date": chunk_end.isoformat(),
+                **variables,
+                "timezone": "auto",
+                "temperature_unit": "celsius",
+            },
+            timeout=8.0,
+        )
+        if granularity == "daily":
+            timezone_name, readings = _parse_daily_payload(body, source="open-meteo-archive")
+            daily_rows.update((reading.day, reading) for reading in readings)
+        else:
+            timezone_name, readings = _parse_hourly_archive_payload(body)
+            hourly_rows.update((reading.timestamp.astimezone(UTC), reading) for reading in readings)
+        cursor = chunk_end + timedelta(days=1)
+
+    daily = tuple(daily_rows[day] for day in sorted(daily_rows))
+    hourly = tuple(hourly_rows[stamp] for stamp in sorted(hourly_rows))
+    has_temperature = (
+        any(item.temp_mean_c is not None for item in daily)
+        if granularity == "daily"
+        else any(item.temperature_c is not None for item in hourly)
+    )
+    if not has_temperature:
+        raise WeatherAPIError("Open-Meteo chưa có dữ liệu nhiệt độ lịch sử cho vị trí và kỳ này.")
+    return HistoricalWeatherSnapshot(
+        timezone=timezone_name,
+        latitude=latitude,
+        longitude=longitude,
+        fetched_at=datetime.now(UTC),
+        daily=daily,
+        hourly=hourly,
+        granularity=granularity,
+    )
+
+
+def fetch_historical_weather(
+    lat: float,
+    lon: float,
+    start_date: date | str,
+    end_date: date | str,
+    granularity: str = "daily",
+) -> HistoricalWeatherSnapshot:
+    """Tải dữ liệu Archive theo ngày hoặc giờ, chia request dài và dùng cache kết quả."""
+    _validate_coordinate(lat, 90, "Vĩ độ")
+    _validate_coordinate(lon, 180, "Kinh độ")
+    first = _coerce_date(start_date, "Ngày bắt đầu")
+    last = _coerce_date(end_date, "Ngày kết thúc")
+    if first > last:
+        raise ValueError("Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.")
+    if granularity not in {"daily", "hourly"}:
+        raise ValueError("granularity phải là 'daily' hoặc 'hourly'.")
+    if last > datetime.now(UTC).date():
+        raise ValueError("Không thể tải thời tiết lịch sử cho ngày trong tương lai.")
+    if (last - first).days + 1 > _MAX_HISTORICAL_DAYS:
+        raise ValueError("Khoảng thời gian tải thời tiết lịch sử tối đa 10 năm.")
+    return _fetch_historical_weather_cached(
+        float(lat), float(lon), first.isoformat(), last.isoformat(), granularity
+    )
 
 
 def fetch_historical_daily_weather(

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>{{ title }}</title>
+  <style>
+    @page { size: A4; margin: 18mm 16mm 20mm; @bottom-right { content: "Trang " counter(page) " / " counter(pages); color: #687a75; font-size: 8pt; } }
+    :root { color: #18332e; font-family: "Noto Sans", "DejaVu Sans", Arial, sans-serif; font-size: 9pt; }
+    body { margin: 0; line-height: 1.45; }
+    h1, h2, h3 { color: #126b5c; page-break-after: avoid; }
+    h1 { font-size: 23pt; margin: 0 0 8mm; }
+    h2 { font-size: 15pt; border-bottom: 1px solid #d4e4df; padding-bottom: 2mm; margin-top: 9mm; }
+    h3 { font-size: 11pt; margin: 6mm 0 2mm; }
+    .cover { min-height: 230mm; display: flex; flex-direction: column; justify-content: center; page-break-after: always; }
+    .eyebrow { color: #71837e; font-size: 9pt; letter-spacing: 1.5pt; text-transform: uppercase; }
+    .meta { color: #52635e; }
+    .verification { border-left: 3px solid #148a79; background: #eff8f5; padding: 3mm 4mm; }
+    .verification.unverified { border-color: #bc7620; background: #fff7e8; }
+    table { border-collapse: collapse; width: 100%; margin: 3mm 0 6mm; font-size: 8.5pt; page-break-inside: auto; }
+    tr { page-break-inside: avoid; page-break-after: auto; }
+    th, td { border: 1px solid #d6e2df; padding: 2.2mm; text-align: left; vertical-align: top; }
+    th { color: #153f37; background: #e8f2ef; }
+    .kpis { display: flex; gap: 3mm; margin: 5mm 0 8mm; }
+    .kpi { border: 1px solid #d6e2df; border-radius: 3px; flex: 1; padding: 4mm; }
+    .kpi strong { color: #126b5c; display: block; font-size: 13pt; margin-top: 2mm; }
+    figure { margin: 6mm 0; page-break-inside: avoid; }
+    figure img { width: 100%; height: auto; }
+    figcaption { color: #687a75; font-size: 8pt; }
+    .text-block { white-space: pre-wrap; }
+    .muted { color: #687a75; }
+  </style>
+</head>
+<body>
+  <section class="cover">
+    <p class="eyebrow">Hồ sơ kiểm toán năng lượng</p>
+    <h1>{{ title }}</h1>
+    <h2>{{ metadata.get('project_name') or 'Dự án' }}</h2>
+    <p class="meta">Mã dự án: {{ metadata.get('project_id') or '—' }}</p>
+    <p class="meta">Kỳ dữ liệu: {{ metadata.get('date_start') or '—' }} — {{ metadata.get('date_end') or '—' }}</p>
+    <p class="meta">Ngày tạo (UTC): {{ metadata.get('generated_at_utc') or '—' }}</p>
+    <p class="meta">Tệp nguồn: {{ metadata.get('source_file') or '—' }}</p>
+    <p class="meta">Trang tính: {{ metadata.get('source_sheet') or '—' }}</p>
+  </section>
+
+  <h2>Tóm tắt điều hành</h2>
+  <p class="text-block">{{ interpretation }}</p>
+  {% set status = interpretation_verification.get('status', 'unknown') %}
+  <p class="verification{% if status == 'unverified' %} unverified{% endif %}">
+    Kiểm chứng số liệu diễn giải: {{ status }} · {{ interpretation_verification.get('attempts', 0) }} lượt Gemini ·
+    run_id {{ interpretation_verification.get('source_run_ids', [])|join(', ') or '—' }}
+    {% if interpretation_verification.get('reason') %}· {{ interpretation_verification.get('reason') }}{% endif %}
+  </p>
+
+  <h2>Bảng KPI</h2>
+  <div class="kpis">
+    {% for kpi in kpis %}<div class="kpi">{{ kpi.label }}<strong>{{ kpi.value }}</strong></div>{% endfor %}
+  </div>
+
+  {% if charts.seu %}<figure><img src="{{ charts.seu }}" alt="Biểu đồ Pareto SEU"><figcaption>Pareto phụ tải theo điện năng và tỷ trọng tích lũy.</figcaption></figure>{% endif %}
+  {% if charts.energy_balance %}<figure><img src="{{ charts.energy_balance }}" alt="Biểu đồ cân bằng năng lượng"><figcaption>Cân bằng năng lượng theo hạng mục đo được.</figcaption></figure>{% endif %}
+  {% if charts.baseline %}<figure><img src="{{ charts.baseline }}" alt="Biểu đồ đường cơ sở và điện đo"><figcaption>Điện đo so với đường cơ sở chuẩn hóa trong kỳ M&amp;V.</figcaption></figure>{% endif %}
+
+  {% for section in sections %}
+    <section>
+      <h2>{{ section.heading }}</h2>
+      {% for block in section.blocks %}
+        {% if block.kind == 'table' %}
+          <table><thead><tr>{% for header in block.headers %}<th>{{ header }}</th>{% endfor %}</tr></thead>
+            <tbody>{% for row in block.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+          </table>
+        {% elif block.kind == 'list' %}
+          <ul>{% for item in block["items"] %}<li>{{ item }}</li>{% endfor %}</ul>
+        {% else %}
+          <p class="text-block">{{ block.text }}</p>
+        {% endif %}
+      {% endfor %}
+    </section>
+  {% endfor %}
+</body>
+</html>

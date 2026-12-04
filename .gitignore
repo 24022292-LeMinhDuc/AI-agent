@@ -2,5 +2,8 @@
 .env
 __pycache__/
 .pytest_cache/
+.pytest-*/
 *.py[cod]
 runs.db
+runs.db-wal
+runs.db-shm

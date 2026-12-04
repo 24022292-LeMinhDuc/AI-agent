@@ -1,177 +1,337 @@
-"""Khai báo JSON Schema và function declarations dùng với Gemini."""
+"""Hợp đồng tham số Pydantic cho công cụ kiểm toán và Gemini."""
 
 from __future__ import annotations
 
-from energy_baseline import BASELINE_DRIVERS, BASELINE_MODEL_TYPES
-from tools import FUEL_TYPES
+import json
+from datetime import date
+from typing import Annotated, Any, Literal, Self
 
-_DATE_PATTERN = r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
-_METER_PATTERN = r"^kwh_[A-Za-z0-9_]+$"
-_DRIVERS_SCHEMA = {
-    "type": "array",
-    "items": {"type": "string", "enum": ["production_t", "cdd"]},
-    "minItems": 1,
-    "maxItems": 2,
-    "uniqueItems": True,
-}
+from pydantic import (
+    MISSING,
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    model_validator,
+)
 
-SCHEMAS: dict[str, dict[str, object]] = {
-    "energy_balance": {
-        "type": "object", "properties": {"fuel_type": {"type": "string", "enum": list(FUEL_TYPES)}},
-        "required": [], "additionalProperties": False,
-    },
-    "tariff_power_quality": {
-        "type": "object", "properties": {}, "required": [], "additionalProperties": False,
-    },
-    "dataset_summary": {
-        "type": "object",
-        "properties": {},
-        "required": [],
-        "additionalProperties": False,
-    },
-    "dashboard_data": {
-        "type": "object",
-        "properties": {
-            "level": {"type": "string", "enum": ["day", "week", "month"]},
-            "start_date": {"type": "string", "pattern": _DATE_PATTERN},
-            "end_date": {"type": "string", "pattern": _DATE_PATTERN},
-        },
-        "required": ["level", "start_date", "end_date"],
-        "additionalProperties": False,
-    },
-    "data_quality": {
-        "type": "object",
-        "properties": {},
-        "required": [],
-        "additionalProperties": False,
-    },
-    "seu_analysis": {
-        "type": "object",
-        "properties": {
-            "threshold": {"type": "number", "minimum": 0, "maximum": 1},
-        },
-        "required": ["threshold"],
-        "additionalProperties": False,
-    },
-    "enpi": {
-        "type": "object",
-        "properties": {
-            "total_col": {"type": "string", "pattern": _METER_PATTERN},
-            "drivers": _DRIVERS_SCHEMA,
-        },
-        "required": ["total_col", "drivers"],
-        "additionalProperties": False,
-    },
-    "energy_baseline": {
-        "type": "object",
-        "properties": {
-            "baseline_start": {"type": "string", "pattern": _DATE_PATTERN},
-            "baseline_end": {"type": "string", "pattern": _DATE_PATTERN},
-            "reporting_start": {"type": "string", "pattern": _DATE_PATTERN},
-            "reporting_end": {"type": "string", "pattern": _DATE_PATTERN},
-            "energy_col": {"type": "string", "pattern": _METER_PATTERN},
-            "drivers": {
-                **_DRIVERS_SCHEMA,
-                "items": {"type": "string", "enum": list(BASELINE_DRIVERS)},
-                "minItems": 0,
-                "maxItems": len(BASELINE_DRIVERS),
-            },
-            "model_type": {"type": "string", "enum": list(BASELINE_MODEL_TYPES)},
-            "granularity": {"type": "string", "enum": ["daily", "monthly"]},
-            "non_routine_adjustments": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "start_date": {"type": "string", "pattern": _DATE_PATTERN},
-                        "end_date": {"type": "string", "pattern": _DATE_PATTERN},
-                        "delta_kwh_per_day": {"type": "number"},
-                        "reason": {"type": "string", "minLength": 1},
-                    },
-                    "required": ["start_date", "end_date", "delta_kwh_per_day", "reason"],
-                    "additionalProperties": False,
-                },
-            },
-        },
-        "required": [
-            "baseline_start", "baseline_end", "reporting_start", "reporting_end", "energy_col", "drivers"
-        ],
-        "additionalProperties": False,
-    },
-    "compare_periods": {
-        "type": "object",
-        "properties": {
-            "month_a": {"type": "string", "pattern": r"^[0-9]{4}-(0[1-9]|1[0-2])$"},
-            "month_b": {"type": "string", "pattern": r"^[0-9]{4}-(0[1-9]|1[0-2])$"},
-        },
-        "required": ["month_a", "month_b"],
-        "additionalProperties": False,
-    },
-    "list_opportunities": {
-        "type": "object",
-        "properties": {},
-        "required": [],
-        "additionalProperties": False,
-    },
-}
+from energy_baseline import BASELINE_DRIVERS
+from llm_provider import CompatibleFunctionDeclaration
 
-TOOLS: list[dict[str, object]] = [
-    {
-        "name": "energy_balance",
-        "description": "Cân bằng năng lượng đầu vào theo GJ/TOE, phân tích lò hơi, chiller và SEU toàn bộ dữ liệu. "
-                       "Chỉ ghi đè loại nhiên liệu toàn kỳ khi người dùng yêu cầu.",
-        "input_schema": SCHEMAS["energy_balance"],
-    },
-    {
-        "name": "tariff_power_quality",
-        "description": "Phân tích TOU, dịch tải, đỉnh kW, hệ số phụ tải, cos φ và tiền phạt ước tính toàn bộ dữ liệu.",
-        "input_schema": SCHEMAS["tariff_power_quality"],
-    },
-    {
-        "name": "dataset_summary",
-        "description": "Đọc thống kê và metadata của dataset đã xác nhận, không trả toàn bộ dữ liệu.",
-        "input_schema": SCHEMAS["dataset_summary"],
-    },
-    {
-        "name": "dashboard_data",
-        "description": "Tổng hợp tiêu thụ theo ngày, tuần hoặc tháng trong khoảng ngày được chọn.",
-        "input_schema": SCHEMAS["dashboard_data"],
-    },
-    {
-        "name": "data_quality",
-        "description": "Kiểm tra và làm sạch các cột điện trong dữ liệu đã nạp.",
-        "input_schema": SCHEMAS["data_quality"],
-    },
-    {
-        "name": "seu_analysis",
-        "description": "Tính Pareto và xác định các hạng mục sử dụng năng lượng đáng kể.",
-        "input_schema": SCHEMAS["seu_analysis"],
-    },
-    {
-        "name": "enpi",
-        "description": "Tính kWh/tấn từ các số đo ghép cặp và đánh giá mô hình hồi quy với sản lượng, CDD hoặc cả hai.",
-        "input_schema": SCHEMAS["enpi"],
-    },
-    {
-        "name": "energy_baseline",
-        "description": (
-            "Lập đường cơ sở điện theo ngày và so sánh điện đo kỳ báo cáo với dự đoán đã chuẩn hóa. "
-            "Cần ngày bắt đầu/kết thúc hai kỳ, phạm vi cột điện (kwh_total cho tổng) và biến đã chọn. "
-            "Biến điều chỉnh gồm sản lượng, CDD, HDD, giờ vận hành, độ ẩm, diện tích hoặc mức lấp đầy. "
-            "Mô hình Change-Point tự dùng nhiệt độ và có thể truyền danh sách drivers rỗng. "
-            "Chỉ đưa NRA vào khi người dùng đã nêu khoảng ngày, số kWh/ngày có dấu và lý do. "
-            "Chỉ dùng các kỳ đã được người dùng xác định. Chênh lệch là ước tính từ mô hình."
-        ),
-        "input_schema": SCHEMAS["energy_baseline"],
-    },
-    {
-        "name": "compare_periods",
-        "description": "So sánh hai tháng theo điện, nhiệt độ và sản lượng.",
-        "input_schema": SCHEMAS["compare_periods"],
-    },
-    {
-        "name": "list_opportunities",
-        "description": "Liệt kê các cơ hội mẫu từ cấu hình phía máy chủ.",
-        "input_schema": SCHEMAS["list_opportunities"],
-    },
+
+def _calendar_date(value: str) -> str:
+    date.fromisoformat(value)
+    return value
+
+
+def _unique[T](values: list[T]) -> list[T]:
+    if len(set(values)) != len(values):
+        raise ValueError("Mỗi biến điều chỉnh chỉ được xuất hiện một lần.")
+    return values
+
+
+Day = Annotated[
+    str,
+    Field(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"),
+    AfterValidator(_calendar_date),
 ]
+Month = Annotated[str, Field(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")]
+Meter = Annotated[str, Field(pattern=r"^kwh_[A-Za-z0-9_]+$")]
+Fuel = Literal["biomass", "coal", "do_oil", "fo_oil", "lpg", "cng"]
+BaselineDriver = Literal[
+    "production_t",
+    "cdd",
+    "hdd",
+    "operating_hours",
+    "outdoor_humidity_pct",
+    "floor_area_m2",
+    "occupancy_people",
+    "occupancy_pct",
+]
+
+
+class ToolArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+
+class EnergyBalance(ToolArgs):
+    """Cân bằng năng lượng đầu vào theo GJ/TOE, phân tích lò hơi, chiller và SEU toàn kỳ."""
+
+    fuel_type: Fuel | MISSING = Field(
+        default=MISSING,
+        description="Loại nhiên liệu thay thế cho toàn kỳ. Chỉ truyền khi người dùng yêu cầu ghi đè.",
+        examples=["biomass", "do_oil"],
+    )
+
+
+class TariffPowerQuality(ToolArgs):
+    """Phân tích TOU, dịch tải, đỉnh kW, hệ số phụ tải, cos φ và tiền phạt ước tính."""
+
+
+class DatasetSummary(ToolArgs):
+    """Đọc thống kê và metadata của bộ dữ liệu đã xác nhận."""
+
+
+class DateRange(ToolArgs):
+    start_date: Day = Field(
+        description="Ngày đầu kỳ, tính cả ngày này, dạng YYYY-MM-DD.",
+        examples=["2026-01-01"],
+    )
+    end_date: Day = Field(
+        description="Ngày cuối kỳ, tính cả ngày này, dạng YYYY-MM-DD và từ ngày đầu kỳ trở đi.",
+        examples=["2026-01-31"],
+    )
+
+    @model_validator(mode="after")
+    def check_range(self) -> Self:
+        if self.start_date > self.end_date:
+            raise ValueError("start_date phải nhỏ hơn hoặc bằng end_date.")
+        return self
+
+
+class DashboardData(DateRange):
+    """Tổng hợp tiêu thụ theo ngày, tuần hoặc tháng trong khoảng ngày được chọn."""
+
+    level: Literal["day", "week", "month"] = Field(
+        description="Khoảng thời gian dùng để gộp các số đo trong kỳ.",
+        examples=["day", "week"],
+    )
+
+
+class DataQuality(ToolArgs):
+    """Kiểm tra và làm sạch các cột điện trong dữ liệu đã nạp."""
+
+    max_interp_gap: int = Field(
+        default=3, ge=0,
+        description="Số chu kỳ đo thiếu liên tiếp tối đa được nội suy. Đặt 0 để tắt nội suy.",
+        examples=[3, 0],
+    )
+
+
+class SeuAnalysis(ToolArgs):
+    """Tính Pareto và xác định các hạng mục sử dụng năng lượng đáng kể."""
+
+    threshold: float = Field(
+        ge=0,
+        le=1,
+        description="Tỷ phần tiêu thụ tích lũy để chọn SEU. Nhập 0.8 cho ngưỡng 80%.",
+        examples=[0.8],
+    )
+
+
+class Enpi(ToolArgs):
+    """Tính kWh/tấn và hồi quy điện năng theo sản lượng, CDD hoặc cả hai."""
+
+    total_col: Meter = Field(
+        description="Tên cột điện năng sau ánh xạ, tính bằng kWh.",
+        examples=["kwh_total", "kwh_chiller"],
+    )
+    drivers: Annotated[
+        list[Literal["production_t", "cdd"]], AfterValidator(_unique)
+    ] = Field(
+        min_length=1,
+        max_length=2,
+        json_schema_extra={"uniqueItems": True},
+        description="Danh sách biến hồi quy khác nhau. production_t là sản lượng tấn, cdd là ngày độ làm mát.",
+        examples=[["production_t"], ["production_t", "cdd"]],
+    )
+
+
+class NonRoutineAdjustment(DateRange):
+    delta_kwh_per_day: float = Field(
+        description="Điều chỉnh phi thường lệ có dấu, theo kWh cho mỗi ngày áp dụng.",
+        examples=[12.5, -7.0],
+    )
+    reason: str = Field(
+        min_length=1,
+        pattern=r"\S",
+        description="Lý do điều chỉnh đã được người dùng cung cấp.",
+        examples=["Bổ sung tải chiếu sáng"],
+    )
+
+
+class EnergyBaseline(ToolArgs):
+    """Ước tính điện theo đường cơ sở và đối chiếu với thực đo. Chỉ dùng các kỳ và điều chỉnh do người dùng xác định."""
+
+    baseline_start: Day = Field(
+        description="Ngày đầu kỳ đại diện dùng để khớp mô hình, dạng YYYY-MM-DD.",
+        examples=["2025-11-01"],
+    )
+    baseline_end: Day = Field(
+        description="Ngày cuối kỳ cơ sở, dạng YYYY-MM-DD, phải trước kỳ báo cáo.",
+        examples=["2026-07-31"],
+    )
+    reporting_start: Day = Field(
+        description="Ngày đầu kỳ báo cáo để so sánh với đường cơ sở, dạng YYYY-MM-DD.",
+        examples=["2026-08-01"],
+    )
+    reporting_end: Day = Field(
+        description="Ngày cuối kỳ báo cáo, dạng YYYY-MM-DD, bao gồm trong phép tính.",
+        examples=["2026-10-31"],
+    )
+    energy_col: Meter = Field(
+        description="Công tơ hoặc nhánh điện cần lập đường cơ sở, dùng kwh_total cho tổng.",
+        examples=["kwh_total", "kwh_chiller"],
+    )
+    drivers: Annotated[list[BaselineDriver], AfterValidator(_unique)] = Field(
+        max_length=len(BASELINE_DRIVERS),
+        json_schema_extra={"uniqueItems": True},
+        description="Các biến đã ánh xạ, mỗi biến một lần. OLS cần ít nhất một biến. Mô hình nhiệt và auto cho phép danh sách rỗng.",
+        examples=[["production_t", "cdd"], ["operating_hours", "occupancy_pct"], []],
+    )
+    model_type: Literal["ols", "3pc", "3ph", "4p", "5p", "towt", "auto"] = Field(
+        default="ols",
+        description="OLS cho hồi quy tuyến tính, 3pc/3ph/4p/5p cho điểm đổi nhiệt, towt cho giờ trong tuần và nhiệt độ, auto để tự chọn.",
+        examples=["ols", "3pc"],
+    )
+    granularity: Literal["hourly", "daily", "shift", "monthly"] = Field(
+        default="daily",
+        description="hourly dùng kWh từng giờ, shift dùng kWh từng ca và kiểm định theo ngày đủ ca. daily và monthly dùng số đo ngày.",
+        examples=["hourly", "daily", "monthly"],
+    )
+    non_routine_adjustments: list[NonRoutineAdjustment] = Field(
+        default_factory=list,
+        description="Các điều chỉnh do người dùng xác nhận. Mỗi mục gồm khoảng ngày, kWh/ngày có dấu và lý do.",
+        examples=[
+            [
+                {
+                    "start_date": "2026-08-01",
+                    "end_date": "2026-08-05",
+                    "delta_kwh_per_day": -7.0,
+                    "reason": "Dừng một dây chuyền",
+                }
+            ]
+        ],
+    )
+
+    @model_validator(mode="after")
+    def check_periods_and_drivers(self) -> Self:
+        if (
+            not self.baseline_start
+            <= self.baseline_end
+            < self.reporting_start
+            <= self.reporting_end
+        ):
+            raise ValueError(
+                "Hai kỳ phải có ngày theo thứ tự và kỳ cơ sở phải kết thúc trước kỳ báo cáo."
+            )
+        if self.model_type == "ols" and not self.drivers:
+            raise ValueError("Mô hình OLS cần ít nhất một biến trong drivers.")
+        if self.model_type == "towt" and self.granularity != "hourly":
+            raise ValueError("Mô hình TOWT cần granularity=hourly.")
+        return self
+
+
+class ComparePeriods(ToolArgs):
+    """So sánh hai tháng theo điện, nhiệt độ và sản lượng."""
+
+    month_a: Month = Field(
+        description="Tháng làm mốc so sánh, dạng YYYY-MM với tháng đủ hai chữ số.",
+        examples=["2026-01"],
+    )
+    month_b: Month = Field(
+        description="Tháng đem so với tháng mốc, dạng YYYY-MM.", examples=["2026-02"]
+    )
+
+
+class ListOpportunities(ToolArgs):
+    """Liệt kê các cơ hội mẫu từ cấu hình phía máy chủ."""
+
+
+class AuditOverview(ToolArgs):
+    """Gộp tóm tắt dữ liệu, chất lượng và Pareto SEU của dataset đã xác nhận."""
+
+
+class MathEval(ToolArgs):
+    """Tính biểu thức số học an toàn từ các giá trị có nguồn và lưu kết quả thành run_id."""
+
+    expression: str = Field(
+        min_length=1,
+        max_length=256,
+        pattern=r"^[0-9.()+*/ \-]+$",
+        description=(
+            "Biểu thức gồm số thập phân, ngoặc và phép cộng, trừ, nhân, chia. Dùng phép chia rồi nhân 100 "
+            "để tính tỷ lệ phần trăm, ví dụ (1200 - 950) / 1200 * 100. Chỉ nhập số đã có nguồn từ công cụ; "
+            "giới hạn 256 ký tự."
+        ),
+        examples=["(1200 - 950) / 1200 * 100"],
+    )
+
+
+TOOL_MODELS: dict[str, type[ToolArgs]] = {
+    "energy_balance": EnergyBalance,
+    "tariff_power_quality": TariffPowerQuality,
+    "dataset_summary": DatasetSummary,
+    "dashboard_data": DashboardData,
+    "data_quality": DataQuality,
+    "seu_analysis": SeuAnalysis,
+    "enpi": Enpi,
+    "energy_baseline": EnergyBaseline,
+    "compare_periods": ComparePeriods,
+    "list_opportunities": ListOpportunities,
+    "audit_overview": AuditOverview,
+    "math_eval": MathEval,
+}
+
+
+class ToolDeclaration(CompatibleFunctionDeclaration):
+    """Khai báo Gemini hỗ trợ các khóa của caller dùng dictionary cũ."""
+
+    _input_schema: dict[str, Any] = PrivateAttr()
+
+    def __getitem__(self, key: str) -> Any:
+        if key == "input_schema":
+            return self._input_schema
+        if key in ("name", "description"):
+            return getattr(self, key)
+        raise KeyError(key)
+
+
+def _gemini_parameters(
+    schema: dict[str, Any], definitions: dict[str, Any]
+) -> dict[str, Any]:
+    """Trải tham chiếu và đưa ví dụ vào mô tả cho provider."""
+    if "$ref" in schema:
+        return _gemini_parameters(
+            definitions[schema["$ref"].rsplit("/", 1)[1]], definitions
+        )
+    result = {
+        k: v
+        for k, v in schema.items()
+        if k not in ("$defs", "title", "default", "examples", "uniqueItems")
+    }
+    if "examples" in schema:
+        result["description"] = (
+            f"{schema['description']} Ví dụ: {json.dumps(schema['examples'][0], ensure_ascii=False)}."
+        )
+    if "properties" in result:
+        result["properties"] = {
+            k: _gemini_parameters(v, definitions)
+            for k, v in result["properties"].items()
+        }
+    if "items" in result:
+        result["items"] = _gemini_parameters(result["items"], definitions)
+    return result
+
+
+def build_tool_contracts(
+    models: dict[str, type[ToolArgs]],
+) -> tuple[dict[str, dict[str, Any]], list[ToolDeclaration]]:
+    schemas = {}
+    declarations = []
+    for name, model in models.items():
+        schema = model.model_json_schema()
+        schema.setdefault("required", [])
+        schemas[name] = schema
+        declaration = ToolDeclaration(
+            name=name,
+            description=model.__doc__,
+            parameters_json_schema=_gemini_parameters(schema, schema.get("$defs", {})),
+        )
+        declaration._input_schema = schema
+        declarations.append(declaration)
+    return schemas, declarations
+
+
+SCHEMAS, TOOLS = build_tool_contracts(TOOL_MODELS)

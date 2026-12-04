@@ -11,6 +11,273 @@ import pytest
 from energy_baseline import normalized_baseline
 
 
+def test_hourly_coverage_adjustments_and_serial_correlation():
+    times = pd.date_range("2026-12-30 00:30", periods=96, freq="1h")
+    production = np.arange(96) % 8
+    energy = 60 + 2. * production
+    energy[:48] += np.sin(np.arange(48) * 0.45)
+    energy[48:] -= 5
+    source = pd.DataFrame({"timestamp": times, "production_t": production, "kwh_total": energy})
+    source = source.drop(index=[10, 65])
+    source.loc[72, "kwh_total"] = np.nan
+    source.loc[74, "production_t"] = 1000
+    # Một dòng trùng nhau và hai số đọc khác nhau cho cùng một giờ.
+    source = pd.concat([source, source.loc[[0]], source.loc[[75]].assign(kwh_total=3)], ignore_index=True)
+    result = normalized_baseline(
+        source, ["kwh_total"], drivers=["production_t"], granularity="hourly",
+        baseline_start="2026-12-30", baseline_end="2026-12-31",
+        reporting_start="2027-01-01", reporting_end="2027-01-02",
+        non_routine_adjustments=[{"start_date": "2027-01-01", "end_date": "2027-01-02",
+                                  "delta_kwh_per_day": 24., "reason": "Tải phụ"}],
+    )
+    assert result["baseline"]["eligible_rows"] == 47
+    assert result["baseline"]["duplicate_rows_removed"] == 1
+    coverage = result["reporting"]
+    assert coverage["expected_rows"] == 48 and coverage["observed_rows"] == 47
+    assert coverage["eligible_rows"] == 44 and coverage["out_of_range_rows"] == 1
+    assert result["nra_total_kwh"] == 44 and result["non_routine_adjustments"][0]["applied_days"] == 2
+    assert result["ashrae14_check"]["observations"] == 47
+    series = result["cusum_series"]
+    assert len(series) == 44 and series[-1]["date"] == times[-1].isoformat()
+    assert all(row["nra_kwh"] == 1 for row in series)
+    assert series[-1]["cusum_kwh"] == pytest.approx(-result["summary"]["savings_kwh"])
+    assert result["summary"]["expected_kwh"] == pytest.approx(sum(row["expected_kwh"] for row in series))
+    assert result["summary"]["actual_kwh"] == pytest.approx(sum(row["actual_kwh"] for row in series))
+    coefficients = result["model"]["coefficients"]
+    residuals = energy[:48] - (coefficients["intercept"] + coefficients["production_t"] * production[:48])
+    pairs = np.delete(np.arange(47), [9, 10])
+    assert result["uncertainty"]["rho"] == pytest.approx(np.corrcoef(residuals[pairs], residuals[pairs + 1])[0, 1])
+    json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("freq", ["30min", "2h", "1D"])
+def test_hourly_mode_rejects_other_meter_resolutions(freq):
+    times = pd.date_range("2027-01-01", "2027-01-04", freq=freq)
+    source = pd.DataFrame({"timestamp": times, "production_t": times.hour, "kwh_total": 50 + times.hour})
+    with pytest.raises(ValueError, match="bước 1 giờ"):
+        normalized_baseline(source, ["kwh_total"], drivers=["production_t"], granularity="hourly",
+                            baseline_start="2027-01-01", baseline_end="2027-01-02",
+                            reporting_start="2027-01-03", reporting_end="2027-01-04")
+
+
+@pytest.mark.parametrize("requested", ["towt", "auto"])
+def test_hourly_towt_recovers_weekly_schedule_and_temperature_response(requested):
+    times = pd.date_range("2026-01-05", periods=24 * 35, freq="h")
+    slot = (24 * times.day_of_week + times.hour).to_numpy()
+    rng = np.random.default_rng(772)
+    temp = np.tile([10., 14., 17., 20., 23., 26., 29., 32.], len(times) // 8)
+    rng.shuffle(temp)
+    active = (slot < 120) & (times.hour >= 7) & (times.hour < 19)
+    expected = 40 + slot % 7 + 100 * active + np.where(active, 4., 1.) * np.maximum(temp - (75 - 32) / 1.8, 0.)
+    n = 24 * 28
+    measured = expected.copy()
+    measured[n:] -= 5
+    df = pd.DataFrame({"timestamp": times, "kwh_total": measured, "temp_c": temp})
+    # Một khung giờ có dữ liệu báo cáo nhưng chưa có số đo hợp lệ trong kỳ cơ sở.
+    df.loc[(slot == 9) & (np.arange(len(times)) < n), "kwh_total"] = np.nan
+    result = _fit_periods(df, n, drivers=[], model_type=requested, granularity="hourly")
+    model = result["model"]
+    assert model["model_type"] == "towt" and model["requested_model_type"] == requested
+    assert model["drivers"] == ["temp_c"]
+    assert len([key for key in model["coefficients"] if key.startswith("week_hour_")]) == 166
+    assert any("above_75F" in key for key in model["coefficients"])
+    check = result["ashrae14_check"]
+    assert check["passed"] and (check["max_cv_rmse_pct"], check["max_abs_nmbe_pct"]) == (30, 10)
+    assert check["observations"] == n - 4
+    keep = slot[n:] != 9
+    assert result["reporting"]["out_of_range_rows"] == 1
+    assert [r["expected_kwh"] for r in result["cusum_series"]] == pytest.approx(expected[n:][keep])
+    assert result["summary"]["savings_kwh"] == pytest.approx(167 * 5)
+    assert result["uncertainty"]["confidence_level"] == .90
+    assert result["uncertainty"]["confidence_interval_kwh"]["lower"] == pytest.approx(167 * 5)
+    json.dumps(result, allow_nan=False)
+
+
+def test_shift_uses_measured_intervals_daily_limits_and_calendar_overlap_for_nra():
+    dates = pd.date_range("2026-03-01", periods=18)
+    times = pd.DatetimeIndex([day + pd.Timedelta(hours=h) for day in dates for h in (6, 14, 23)])
+    hours = np.tile([8., 9., 7.], len(dates))
+    production = np.arange(len(times)) % 5
+    energy = 30 + 2. * production + 3. * hours
+    energy[times.day > 15] -= 4
+    df = pd.DataFrame({"timestamp": times, "production_t": production, "operating_hours": hours, "kwh_total": energy})
+    df.loc[7, "operating_hours"] = 10  # Ca 14:00 chỉ dài 9 giờ.
+    df = df.loc[~((times.day == 17) & (times.hour == 14))].sample(frac=1, random_state=31)
+    result = normalized_baseline(
+        df, ["kwh_total"], baseline_start="2026-03-01", baseline_end="2026-03-15",
+        reporting_start="2026-03-16", reporting_end="2026-03-18",
+        drivers=["production_t", "operating_hours"], granularity="shift",
+        mv_standards={"daily": {"max_cv_rmse_pct": 22}},
+        non_routine_adjustments=[{"start_date": "2026-03-17", "end_date": "2026-03-17",
+                                  "delta_kwh_per_day": 24., "reason": "Thêm phụ tải"}],
+    )
+    assert result["baseline"]["incomplete_rows"] == 1
+    assert result["baseline"]["eligible_rows"] == 44
+    assert result["reporting"]["expected_rows"] == 9 and result["reporting"]["eligible_rows"] == 8
+    check = result["ashrae14_check"]
+    assert check["granularity"] == "shift" and check["observations"] == 14 and check["max_cv_rmse_pct"] == 22
+    assert check["passed"] and result["uncertainty"]["reporting_observations"] == 8
+    assert result["non_routine_adjustments"][0]["applied_days"] == 1
+    assert result["nra_total_kwh"] == pytest.approx(24 - 9)
+    assert result["summary"]["savings_kwh"] == pytest.approx(8 * 4 + 15)
+    assert len(result["cusum_series"]) == 3 and result["cusum_series"][-1]["cusum_kwh"] == pytest.approx(-47)
+    json.dumps(result, allow_nan=False)
+
+
+def test_shift_rejects_change_to_baseline_schedule():
+    times = pd.date_range("2026-01-01", periods=18, freq="8h").to_series().reset_index(drop=True)
+    times.iloc[-1] += pd.Timedelta(hours=1)
+    df = pd.DataFrame({"timestamp": times, "production_t": range(18), "kwh_total": range(18)})
+    with pytest.raises(ValueError, match="lịch ca kỳ cơ sở"):
+        _fit_periods(df, 12, drivers=["production_t"], granularity="shift")
+
+
+def test_shift_uncertainty_uses_only_adjacent_valid_shifts():
+    times = pd.date_range("2026-02-01 06:00", periods=48, freq="8h")
+    index = np.arange(len(times))
+    production = index % 5
+    energy = 80. + 2 * production + np.sin(index * .8)
+    df = pd.DataFrame({"timestamp": times, "production_t": production, "kwh_total": energy})
+    df.loc[11, "kwh_total"] = np.nan
+    result = _fit_periods(df, 36, drivers=["production_t"], granularity="shift")
+    coefficients = result["model"]["coefficients"]
+    residual = energy[:36] - coefficients["intercept"] - coefficients["production_t"] * production[:36]
+    pairs = np.delete(np.arange(35), [10, 11])
+    interval = result["uncertainty"]["confidence_interval_kwh"]
+    assert result["uncertainty"]["rho"] == pytest.approx(np.corrcoef(residual[pairs], residual[pairs + 1])[0, 1])
+    assert interval["lower"] < result["summary"]["savings_kwh"] < interval["upper"]
+    complete_days = np.arange(12) != 3
+    daily_errors = residual.reshape(12, 3).sum(axis=1)[complete_days]
+    daily_actual = energy[:36].reshape(12, 3).sum(axis=1)[complete_days]
+    expected_cv = 100 * np.sqrt(daily_errors @ daily_errors / (11 - 2)) / daily_actual.mean()
+    assert result["ashrae14_check"]["cvrmse_pct"] == pytest.approx(expected_cv)
+
+
+def test_towt_collapses_unidentifiable_temperature_bins():
+    times = pd.date_range("2026-01-05", periods=28 * 24, freq="h")
+    temp = np.where((np.arange(len(times)) // 168) % 2, 30., 20.)
+    df = pd.DataFrame({"timestamp": times, "temp_c": temp, "kwh_total": 40 + times.hour + temp})
+    result = _fit_periods(df, 21 * 24, drivers=[], model_type="towt", granularity="hourly")
+    assert result["model"]["coefficients"]["all_temp_c"] == pytest.approx(1.)
+    assert result["summary"]["savings_kwh"] == pytest.approx(0., abs=1e-8)
+
+
+@pytest.mark.parametrize("granularity", ["daily", "shift", "monthly"])
+def test_towt_rejects_non_hourly_granularity(granularity: str) -> None:
+    times = pd.date_range("2026-01-01", periods=10, freq="D")
+    df = pd.DataFrame({"timestamp": times, "temp_c": np.linspace(15, 30, 10), "kwh_total": 100.0})
+    with pytest.raises(ValueError, match="TOWT"):
+        _fit_periods(df, 7, drivers=[], model_type="towt", granularity=granularity)
+
+
+def test_hourly_towt_supports_additional_operating_drivers() -> None:
+    times = pd.date_range("2026-01-05", periods=24 * 35, freq="h")
+    rng = np.random.default_rng(19)
+    temp = np.tile([12., 16., 20., 24., 28., 32., 18., 22.], len(times) // 8)
+    rng.shuffle(temp)
+    production = (rng.integers(1, 7, size=len(times))).astype(float)
+    slot = (24 * times.day_of_week + times.hour).to_numpy()
+    active = (slot < 120) & (times.hour >= 7) & (times.hour < 19)
+    expected = (
+        50. + 3. * production + 80. * active
+        + np.where(active, 4., 1.) * np.maximum(temp - (75 - 32) / 1.8, 0.)
+    )
+    n = 24 * 28
+    measured = expected.copy()
+    measured[n:] -= 4.0
+    df = pd.DataFrame({"timestamp": times, "production_t": production, "temp_c": temp, "kwh_total": measured})
+    result = _fit_periods(df, n, drivers=["production_t"], model_type="towt", granularity="hourly")
+    model = result["model"]
+    assert model["model_type"] == "towt"
+    assert model["drivers"] == ["production_t", "temp_c"]
+    assert model["coefficients"]["production_t"] == pytest.approx(3.0)
+    assert result["summary"]["savings_kwh"] == pytest.approx(4.0 * 7 * 24)
+    assert result["ashrae14_check"]["passed"] is True
+
+
+@pytest.mark.parametrize(
+    ("noise", "overrides", "passes"),
+    [
+        (26.5, None, True),
+        (32.0, None, False),
+        (26.5, {"hourly": {"max_cv_rmse_pct": 25.0}}, False),
+    ],
+)
+def test_hourly_ashrae_check_applies_hourly_thresholds_and_overrides(
+    noise: float, overrides: dict | None, passes: bool,
+) -> None:
+    times = pd.date_range("2026-01-01", periods=96, freq="h")
+    production = np.tile([1.0, 2.0, 3.0, 4.0], 24)
+    residual = noise * np.tile([1.0, -1.0, -1.0, 1.0], 24)
+    source = pd.DataFrame({
+        "timestamp": times,
+        "production_t": production,
+        "kwh_total": 90.0 + 4.0 * production + residual,
+    })
+    result = _fit_periods(source, 72, drivers=["production_t"], granularity="hourly", mv_standards=overrides)
+    check = result["ashrae14_check"]
+    assert check["granularity"] == "hourly"
+    assert check["max_cv_rmse_pct"] == (25.0 if overrides else 30.0)
+    assert check["max_abs_nmbe_pct"] == 10.0
+    assert check["passed"] is passes
+    assert check["cv_rmse_pass"] is passes
+    assert check["nmbe_pass"] is True
+
+
+def test_auto_mode_uses_towt_only_at_hourly_and_falls_back_without_temp() -> None:
+    times = pd.date_range("2026-01-05", periods=24 * 28, freq="h")
+    production = (np.arange(len(times)) % 6).astype(float)
+    no_temp = pd.DataFrame({
+        "timestamp": times,
+        "production_t": production,
+        "kwh_total": 50.0 + 3.0 * production,
+    })
+    hourly_fallback = _fit_periods(no_temp, 21 * 24, drivers=["production_t"], model_type="auto", granularity="hourly")
+    assert hourly_fallback["model"]["model_type"] == "ols"
+
+    daily_times = pd.date_range("2026-01-05", periods=35, freq="D")
+    daily_temp = np.tile([16.0, 18.0, 22.0, 26.0, 30.0], 7)
+    daily_prod = (np.arange(len(daily_times)) % 5 + 1).astype(float)
+    daily_df = pd.DataFrame({
+        "timestamp": daily_times,
+        "production_t": daily_prod,
+        "temp_c": daily_temp,
+        "kwh_total": 100.0 + 4.0 * daily_prod + 2.0 * np.maximum(daily_temp - 22.0, 0.0),
+    })
+    daily_auto = _fit_periods(daily_df, 28, drivers=["production_t"], model_type="auto", granularity="daily")
+    assert daily_auto["model"]["model_type"] == "3pc"
+
+
+@pytest.mark.parametrize(
+    ("freq", "periods", "train_rows", "expected_msg"),
+    [
+        ("1h", 72, 48, "lặp lại theo ngày"),
+        ("1D", 14, 10, "nhiều mốc bắt đầu ca"),
+    ],
+)
+def test_shift_rejects_hourly_or_single_daily_timestamps(
+    freq: str, periods: int, train_rows: int, expected_msg: str,
+) -> None:
+    times = pd.date_range("2026-01-01", periods=periods, freq=freq)
+    df = pd.DataFrame({"timestamp": times, "production_t": np.arange(periods) % 4, "kwh_total": 50.0 + np.arange(periods)})
+    with pytest.raises(ValueError, match=expected_msg):
+        _fit_periods(df, train_rows, drivers=["production_t"], granularity="shift")
+
+
+def test_hourly_drops_rows_exceeding_one_operating_hour() -> None:
+    times = pd.date_range("2026-01-01", periods=72, freq="h")
+    hours = np.where(np.arange(72) % 2 == 0, 0.75, 0.25)
+    hours[4] = 1.5
+    df = pd.DataFrame({
+        "timestamp": times,
+        "operating_hours": hours,
+        "kwh_total": 20.0 + 10.0 * hours,
+    })
+    result = _fit_periods(df, 48, drivers=["operating_hours"], granularity="hourly")
+    assert result["baseline"]["incomplete_rows"] == 1
+    assert result["baseline"]["eligible_rows"] == 47
+
+
 def test_normalizes_energy_to_reporting_conditions_and_compares_same_days() -> None:
     """Các điều kiện hai kỳ khác nhau vẫn thu được chênh lệch biết trước."""
     production = np.array([5, 3, 4, 5, 7, 6, 5, 6, 3], dtype=float)
@@ -197,7 +464,7 @@ def test_keeps_no_comparable_day_distinct_from_zero_energy() -> None:
     ("change", "expected"),
     [
         ("rank", "phụ thuộc tuyến tính"),
-        ("samples", "ít nhất 4 ngày hợp lệ"),
+        ("samples", "ít nhất 4 khoảng đo hợp lệ"),
         ("constant", "có biến giữ nguyên"),
         ("overlap", "kết thúc trước ngày bắt đầu"),
         ("calendar", "YYYY-MM-DD hợp lệ"),

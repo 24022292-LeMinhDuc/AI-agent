@@ -3,19 +3,16 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from collections.abc import Mapping, Sequence
-from math import isfinite
-from pathlib import Path
 from typing import TypedDict
 
 import jsonschema
 import pandas as pd
-from project_config import config_number, load_config
-from google.genai import types
 
-from gemini_service import create_client, generate_content
+import db
+from llm_provider import GenerationConfig, create_client, generate_content, is_configured
+from project_config import config_number
 from tools import finite_readings, reporting_timestamps
 from tools import normalize_label as _normalize_text
 
@@ -51,8 +48,30 @@ _SCHEMA_HEADERS = {
     "Phat_thai_CO2_Scope2_tCO2e": "scope2_tco2e",
     "Tong_phat_thai_CO2_tCO2e": "total_emissions_tco2e",
     "Ghi_chu_bat_thuong": "anomaly_note",
+    "Nhiet_do_nuoc_lanh_cap_C": "chw_supply_temp_c",
+    "Nhiet_do_nuoc_lanh_hoi_C": "chw_return_temp_c",
+    "Luu_luong_nuoc_lanh_m3h": "chw_flow_m3h",
+    "Ap_suat_khi_nen_bar": "compressed_air_pressure_bar",
+    "Luu_luong_hoi_tph": "steam_flow_tph",
+    "Ap_suat_hoi_bar": "steam_pressure_bar",
+    "Tan_so_bien_tan_Hz": "vfd_freq_hz",
+    "Dong_dien_pha_A_A": "current_phase_a_a",
+    "Dong_dien_pha_B_A": "current_phase_b_a",
+    "Dong_dien_pha_C_A": "current_phase_c_a",
+    "Dien_ap_pha_A_V": "voltage_phase_a_v",
+    "Dien_ap_pha_B_V": "voltage_phase_b_v",
+    "Dien_ap_pha_C_V": "voltage_phase_c_v",
+    "Cong_suat_phan_khang_kVAR": "reactive_power_kvar",
+    "Cong_suat_phan_khang_pha_A_kVAR": "reactive_power_phase_a_kvar",
+    "Cong_suat_phan_khang_pha_B_kVAR": "reactive_power_phase_b_kvar",
+    "Cong_suat_phan_khang_pha_C_kVAR": "reactive_power_phase_c_kvar",
 }
-CANONICAL_COLUMNS = (*_SCHEMA_HEADERS.values(), "occupancy_people", "occupancy_pct")
+CANONICAL_COLUMNS = (*_SCHEMA_HEADERS.values(), "occupancy_people", "occupancy_pct", "tariff_peak_fraction")
+_INACTIVE_OPERATING_STATUSES = {
+    "nghi", "nghi tuan", "nghi le", "bao tri", "le tet", "dung may",
+    "ngung hoat dong", "off", "idle", "holiday", "maintenance",
+    "shutdown", "stopped", "stop", "inactive", "closed",
+}
 UNMAPPED = "unmapped"
 _CATEGORIES = {
     "facility_type": ("Nha_may", "Toa_nha"),
@@ -66,6 +85,7 @@ _BOUNDED_FIELDS = {
     "outdoor_humidity_pct": 100,
     "occupancy_pct": 100,
     "power_factor": 1,
+    "tariff_peak_fraction": 1,
 }
 
 
@@ -99,6 +119,46 @@ _HEADER_LOOKUP.update({
     "ty le lap day pct": "occupancy_pct",
     "occupancy rate pct": "occupancy_pct",
     "relative humidity pct": "outdoor_humidity_pct",
+    "chw supply temp": "chw_supply_temp_c",
+    "chws temp": "chw_supply_temp_c",
+    "chw leaving temp": "chw_supply_temp_c",
+    "chilled water supply temp": "chw_supply_temp_c",
+    "chw return temp": "chw_return_temp_c",
+    "chwr temp": "chw_return_temp_c",
+    "chw entering temp": "chw_return_temp_c",
+    "chilled water return temp": "chw_return_temp_c",
+    "chw flow": "chw_flow_m3h",
+    "chilled water flow": "chw_flow_m3h",
+    "compressed air pressure": "compressed_air_pressure_bar",
+    "air header pressure": "compressed_air_pressure_bar",
+    "steam flow": "steam_flow_tph",
+    "boiler steam flow": "steam_flow_tph",
+    "steam pressure": "steam_pressure_bar",
+    "boiler steam pressure": "steam_pressure_bar",
+    "vfd freq": "vfd_freq_hz",
+    "vfd frequency": "vfd_freq_hz",
+    "vsd frequency": "vfd_freq_hz",
+    "inverter frequency": "vfd_freq_hz",
+    "current phase a": "current_phase_a_a",
+    "current phase b": "current_phase_b_a",
+    "current phase c": "current_phase_c_a",
+    "elec current phase a": "current_phase_a_a",
+    "elec current phase b": "current_phase_b_a",
+    "elec current phase c": "current_phase_c_a",
+    "voltage phase a": "voltage_phase_a_v",
+    "voltage phase b": "voltage_phase_b_v",
+    "voltage phase c": "voltage_phase_c_v",
+    "elec volt phase a": "voltage_phase_a_v",
+    "elec volt phase b": "voltage_phase_b_v",
+    "elec volt phase c": "voltage_phase_c_v",
+    "reactive power": "reactive_power_kvar",
+    "elec reactive power": "reactive_power_kvar",
+    "reactive power phase a": "reactive_power_phase_a_kvar",
+    "reactive power phase b": "reactive_power_phase_b_kvar",
+    "reactive power phase c": "reactive_power_phase_c_kvar",
+    "elec reactive power phase a": "reactive_power_phase_a_kvar",
+    "elec reactive power phase b": "reactive_power_phase_b_kvar",
+    "elec reactive power phase c": "reactive_power_phase_c_kvar",
 })
 _CATEGORY_LOOKUP = {
     column: {_normalize_text(value): value for value in values}
@@ -112,6 +172,53 @@ _CATEGORY_LOOKUP["occupancy_unit"].update({
     "people": "Nguoi", "persons": "Nguoi",
     "percent": "Pct", "phan tram": "Pct",
 })
+
+
+def _extract_phase(normalized: str) -> str | None:
+    """Nhận diện pha A/B/C hoặc L1/L2/L3 trong tên cột điện."""
+    match = re.search(r"\b(?:phase|pha)\s*([abc])\b|\bl([123])\b|\b[ivq]([abc])\b", normalized)
+    if not match:
+        return None
+    if match.group(1):
+        return match.group(1)
+    if match.group(2):
+        return {"1": "a", "2": "b", "3": "c"}[match.group(2)]
+    return match.group(3)
+
+
+def _industrial_keyword_target(normalized: str, words: set[str]) -> str | None:
+    """Nhận diện biến vận hành công nghiệp và điện theo pha theo quy ước Project Haystack."""
+    phase = _extract_phase(normalized)
+    if words & {"kvar", "var", "mvar"} or "reactive" in words or "phan khang" in normalized:
+        return f"reactive_power_phase_{phase}_kvar" if phase else "reactive_power_kvar"
+    if phase and (words & {"current", "amp", "amps", "ampere", "ia", "ib", "ic"} or "dong dien" in normalized):
+        return f"current_phase_{phase}_a"
+    if phase and (words & {"volt", "volts", "voltage", "v", "va", "vb", "vc"} or "dien ap" in normalized):
+        return f"voltage_phase_{phase}_v"
+    if words & {"chw", "chws", "chwr"} or "chilled water" in normalized or "nuoc lanh" in normalized:
+        if words & {"temp", "temperature", "chws", "chwr"} or "nhiet do" in normalized:
+            if words & {"supply", "leaving", "cap", "out", "chws"}:
+                return "chw_supply_temp_c"
+            if words & {"return", "entering", "hoi", "in", "chwr"}:
+                return "chw_return_temp_c"
+        if words & {"flow", "m3h", "gpm", "lps"} or "luu luong" in normalized:
+            return "chw_flow_m3h"
+    if (
+        "compressed air" in normalized
+        or "khi nen" in normalized
+        or bool(words & {"aircomp", "compressedair", "air"})
+    ) and (words & {"pressure", "press", "bar", "psi", "kpa", "mpa"} or "ap suat" in normalized):
+        return "compressed_air_pressure_bar"
+    if words & {"steam", "hoi"}:
+        if words & {"flow", "tph", "kgh"} or "luu luong" in normalized:
+            return "steam_flow_tph"
+        if words & {"pressure", "press", "bar", "psi", "kpa", "mpa"} or "ap suat" in normalized:
+            return "steam_pressure_bar"
+    if words & {"vfd", "vsd", "inverter", "hz"} or (
+        words & {"freq", "frequency"} and (words & {"vfd", "vsd", "motor", "pump", "fan", "chiller", "hz"} or "bien tan" in normalized)
+    ) or ("tan so" in normalized and "bien tan" in normalized):
+        return "vfd_freq_hz"
+    return None
 
 
 def _keyword_mapping(columns: Sequence[object]) -> dict[str, str]:
@@ -128,6 +235,9 @@ def _keyword_mapping(columns: Sequence[object]) -> dict[str, str]:
             continue
         if "%" in name and normalized in {"ty le lap day", "occupancy rate"}:
             mapping[name] = "occupancy_pct"
+            continue
+        if industrial_target := _industrial_keyword_target(normalized, words):
+            mapping[name] = industrial_target
             continue
         if words & {"kw", "mw", "gw", "w"}:
             if "kw" in words and ("cuc dai" in normalized or "peak demand" in normalized):
@@ -175,14 +285,127 @@ def _keyword_mapping(columns: Sequence[object]) -> dict[str, str]:
     return mapping
 
 
-def suggest_mapping(df: pd.DataFrame, *, use_ai: bool = True) -> dict[str, str]:
-    """Gợi ý ánh xạ cột, kiểm JSON của Gemini và dự phòng bằng từ khóa."""
-    columns = [str(column) for column in df.columns]
-    fallback = _keyword_mapping(columns)
-    if not use_ai or not os.getenv("GEMINI_API_KEY"):
-        return fallback
+def _column_names(source: pd.DataFrame | Sequence[object]) -> list[str]:
+    columns = source.columns if isinstance(source, pd.DataFrame) else source
+    return [str(column) for column in columns]
 
-    input_payload = {"column_names": columns}
+
+def save_mapping_template(
+    customer_name: str,
+    source: pd.DataFrame | Sequence[object],
+    mapping: Mapping[str, str],
+    unit_factors: Mapping[str, float] | None = None,
+) -> int:
+    """Lưu mapping template theo tên khách hàng/nhà máy vào SQLite."""
+    columns = _column_names(source)
+    allowed_targets = {*CANONICAL_COLUMNS, UNMAPPED}
+    clean_mapping: dict[str, str] = {}
+    for column in columns:
+        target = str(mapping.get(column, UNMAPPED))
+        if target not in allowed_targets:
+            raise ValueError(f"Tên cột chuẩn không hợp lệ trong template: {target}")
+        clean_mapping[column] = target
+    clean_factors = {
+        str(col): config_number(factor, f"unit_factor.{col}")
+        for col, factor in (unit_factors or {}).items()
+        if str(col) in clean_mapping
+    }
+    return db.save_mapping_template(customer_name, columns, clean_mapping, clean_factors)
+
+
+def find_mapping_template(
+    source: pd.DataFrame | Sequence[object],
+    *,
+    customer_name: str | None = None,
+    min_similarity: float = 0.6,
+) -> dict[str, object] | None:
+    """Tìm template đã lưu có cấu trúc cột tương đồng nhất."""
+    columns = _column_names(source)
+    current_norm = {key for col in columns if (key := _normalize_text(col))}
+    if not current_norm:
+        return None
+    templates = db.list_mapping_templates(customer_name=customer_name)
+    if not templates:
+        return None
+
+    best_score: tuple[float, int] = (-1.0, -1)
+    best_match: dict[str, object] | None = None
+    allowed_targets = {*CANONICAL_COLUMNS, UNMAPPED}
+
+    for template in templates:
+        tmpl_norm = {str(item) for item in template["columns_signature"] if str(item)}
+        union = current_norm | tmpl_norm
+        if not union:
+            continue
+        overlap = len(current_norm & tmpl_norm)
+        similarity = overlap / len(union)
+        if similarity < min_similarity or overlap < min(2, len(current_norm)):
+            continue
+        score = (similarity, overlap)
+        if score <= best_score:
+            continue
+
+        raw_mapping: dict[str, str] = template["mapping"]
+        norm_mapping = {
+            norm: target
+            for src, target in raw_mapping.items()
+            if (norm := _normalize_text(src)) and target in allowed_targets
+        }
+        projected_mapping: dict[str, str] = {}
+        for col in columns:
+            if col in raw_mapping and raw_mapping[col] in allowed_targets:
+                projected_mapping[col] = raw_mapping[col]
+            elif (norm := _normalize_text(col)) in norm_mapping:
+                projected_mapping[col] = norm_mapping[norm]
+        if not projected_mapping:
+            continue
+
+        raw_factors: dict[str, float] = template.get("unit_factors", {})
+        norm_factors = {
+            norm: float(factor)
+            for src, factor in raw_factors.items()
+            if (norm := _normalize_text(src))
+        }
+        projected_factors: dict[str, float] = {}
+        for col in columns:
+            if col in raw_factors:
+                projected_factors[col] = float(raw_factors[col])
+            elif (norm := _normalize_text(col)) in norm_factors:
+                projected_factors[col] = norm_factors[norm]
+
+        best_score = score
+        best_match = {
+            "template_id": template["template_id"],
+            "customer_name": template["customer_name"],
+            "similarity": similarity,
+            "matched_columns": len(projected_mapping),
+            "mapping": projected_mapping,
+            "unit_factors": projected_factors,
+            "updated_at": template["updated_at"],
+        }
+    return best_match
+
+
+def load_mapping_template(
+    customer_name: str,
+    source: pd.DataFrame | Sequence[object] | None = None,
+    *,
+    min_similarity: float = 0.6,
+) -> dict[str, object] | None:
+    """Nạp template mapping đã lưu theo khách hàng/nhà máy."""
+    if source is not None:
+        return find_mapping_template(
+            source, customer_name=customer_name, min_similarity=min_similarity
+        )
+    templates = db.list_mapping_templates(customer_name=customer_name)
+    return templates[0] if templates else None
+
+
+def _suggest_with_gemini(columns: Sequence[str], preferred_model: str | None) -> dict[str, str] | None:
+    """Đề xuất ánh xạ từ Gemini cho danh sách cột được cung cấp."""
+    if not is_configured():
+        return None
+    input_payload = {"column_names": list(columns)}
     prompt = (
         "Ánh xạ từng cột nguồn vào đúng một tên chuẩn tương ứng. "
         "Chỉ trả về một đối tượng JSON thuần, không markdown hay giải thích. "
@@ -199,15 +422,15 @@ def suggest_mapping(df: pd.DataFrame, *, use_ai: bool = True) -> dict[str, str]:
             column: {"type": "string", "enum": [*CANONICAL_COLUMNS, UNMAPPED]}
             for column in columns
         },
-        "required": columns,
+        "required": list(columns),
         "additionalProperties": False,
     }
-
     try:
         response = generate_content(
             create_client(),
+            preferred_model=preferred_model,
             contents=prompt,
-            config=types.GenerateContentConfig(
+            config=GenerationConfig(
                 max_output_tokens=1200,
                 response_mime_type="application/json",
                 response_json_schema=schema,
@@ -221,50 +444,134 @@ def suggest_mapping(df: pd.DataFrame, *, use_ai: bool = True) -> dict[str, str]:
             for column in columns
         }
     except (RuntimeError, ValueError, TypeError, jsonschema.ValidationError):
-        return fallback
+        return None
+
+
+def suggest_mapping(
+    df: pd.DataFrame,
+    *,
+    use_ai: bool = True,
+    preferred_model: str | None = None,
+    customer_name: str | None = None,
+    use_templates: bool = True,
+) -> dict[str, str]:
+    """Ưu tiên áp dụng template đã lưu, sau đó dùng Gemini hoặc từ khóa."""
+    columns = _column_names(df)
+    template_mapping: dict[str, str] = {}
+    if use_templates and (matched := find_mapping_template(columns, customer_name=customer_name)):
+        template_mapping = dict(matched["mapping"])  # type: ignore[arg-type]
+
+    remaining = [column for column in columns if column not in template_mapping]
+    if not remaining:
+        return {column: template_mapping[column] for column in columns}
+
+    fallback = _keyword_mapping(remaining)
+    resolved = (_suggest_with_gemini(remaining, preferred_model) if use_ai else None) or fallback
+    return {
+        column: template_mapping[column] if column in template_mapping else resolved[column]
+        for column in columns
+    }
+
+
+def _active_operating_mask(df: pd.DataFrame, mapping: Mapping[str, str]) -> pd.Series:
+    """Lọc các bản ghi thiết bị đang hoạt động, loại giờ bằng 0 và trạng thái nghỉ/bảo trì."""
+    mask = pd.Series(True, index=df.index)
+    for source, target in mapping.items():
+        if source not in df.columns:
+            continue
+        if target == "operating_hours":
+            hours = finite_readings(df[source])
+            mask &= hours.isna() | hours.gt(0)
+        elif target == "operating_status":
+            status_norm = df[source].map(_normalize_text, na_action="ignore")
+            is_inactive = status_norm.isin(_INACTIVE_OPERATING_STATUSES).fillna(False)
+            mask &= ~is_inactive
+    return mask
 
 
 def detect_unit_issues(
     df: pd.DataFrame, mapping: Mapping[str, str]
 ) -> list[UnitIssue]:
-    """Đề xuất đúng hệ số cho đơn vị ghi trong tên cột hoặc số đo bất thường."""
+    """Đề xuất đúng hệ số cho đơn vị ghi trong tên cột hoặc P50/P75 khi thiết bị đang hoạt động."""
     electrical_columns = [
         (source, target)
         for source, target in mapping.items()
         if target.startswith("kwh_") and source in df.columns
     ]
-    positive_means: dict[str, float] = {}
+    operating_mask = _active_operating_mask(df, mapping)
+    percentiles: dict[str, tuple[float, float]] = {}
     for source, _ in electrical_columns:
         values = finite_readings(df[source])
-        positive_values = values[values > 0]
-        if not positive_values.empty:
-            positive_means[source] = float(positive_values.mean())
+        active_values = values[operating_mask & values.gt(0)]
+        if not active_values.empty:
+            percentiles[source] = (
+                float(active_values.quantile(0.50)),
+                float(active_values.quantile(0.75)),
+            )
 
     warnings: list[UnitIssue] = []
     for source, target in electrical_columns:
         words = _unit_words(_normalize_text(source))
         reasons: list[str] = []
-        unit = next((unit for unit in _KWH_FACTORS if unit != "kWh" and unit.lower() in words), None)
-        if unit:
-            reasons.append(f"tên cột có đơn vị {unit}")
+        declared_unit = next((unit for unit in _KWH_FACTORS if unit != "kWh" and unit.lower() in words), None)
+        if declared_unit:
+            reasons.append(f"tên cột có đơn vị {declared_unit}")
 
-        current_mean = positive_means.get(source)
-        other_means = [
-            value for other_source, value in positive_means.items()
-            if other_source != source and mapping[other_source] != "kwh_total"
-        ]
-        if current_mean is not None and other_means:
-            reference_mean = float(pd.Series(other_means).median())
-            if current_mean > 0 and reference_mean / current_mean >= 100:
-                reasons.append("giá trị trung bình thấp hơn các cột điện khác ít nhất 100 lần")
+        inferred_unit: str | None = None
+        current_stats = percentiles.get(source)
+        if current_stats is not None:
+            p50, p75 = current_stats
+            all_submeters = [
+                (other_source, stats) for other_source, stats in percentiles.items()
+                if mapping[other_source] != "kwh_total"
+            ]
+            other_submeters = [
+                stats for other_source, stats in all_submeters if other_source != source
+            ]
+            if target != "kwh_total":
+                if len(all_submeters) >= 3:
+                    reference_stats = [stats for _, stats in all_submeters]
+                elif other_submeters:
+                    reference_stats = other_submeters
+                else:
+                    reference_stats = [
+                        stats for other_source, stats in percentiles.items()
+                        if other_source != source and mapping[other_source] == "kwh_total"
+                    ]
+                if reference_stats:
+                    ref_p50 = float(pd.Series([stats[0] for stats in reference_stats]).median())
+                    ref_p75 = float(pd.Series([stats[1] for stats in reference_stats]).median())
+                    if p50 > 0 and p75 > 0 and ref_p50 / p50 >= 100 and ref_p75 / p75 >= 100:
+                        inferred_unit = "MWh"
+                        reasons.append("P50 và P75 khi thiết bị hoạt động thấp hơn các cột điện khác ít nhất 100 lần")
+                    elif (
+                        (len(all_submeters) >= 3 or (len(other_submeters) == 1 and mapping.get(source) != "kwh_total" and any(mapping[s] == "kwh_total" for s in percentiles)))
+                        and ref_p50 > 0 and ref_p75 > 0 and p50 / ref_p50 >= 100 and p75 / ref_p75 >= 100
+                    ):
+                        inferred_unit = "Wh"
+                        reasons.append("P50 và P75 khi thiết bị hoạt động cao hơn các cột điện khác ít nhất 100 lần")
+            elif other_submeters:
+                med_p50 = float(pd.Series([stats[0] for stats in other_submeters]).median())
+                med_p75 = float(pd.Series([stats[1] for stats in other_submeters]).median())
+                sum_p50 = float(sum(stats[0] for stats in other_submeters))
+                sum_p75 = float(sum(stats[1] for stats in other_submeters))
+                min_sub_p50 = min(stats[0] for stats in other_submeters)
+                max_sub_p50 = max(stats[0] for stats in other_submeters)
+                if p50 > 0 and p75 > 0 and med_p50 / p50 >= 100 and med_p75 / p75 >= 100:
+                    inferred_unit = "MWh"
+                    reasons.append("P50 và P75 khi thiết bị hoạt động thấp hơn các phụ tải ít nhất 100 lần")
+                elif min_sub_p50 > 0 and max_sub_p50 / min_sub_p50 < 100 and sum_p50 > 0 and sum_p75 > 0 and p50 / sum_p50 >= 100 and p75 / sum_p75 >= 100:
+                    inferred_unit = "Wh"
+                    reasons.append("P50 và P75 khi thiết bị hoạt động cao hơn tổng các phụ tải ít nhất 100 lần")
 
         if reasons:
+            resolved_unit = declared_unit or inferred_unit or "MWh"
             warnings.append(
                 {
                     "column": str(source),
                     "canonical": target,
-                    "unit": unit or "MWh",
-                    "factor": _KWH_FACTORS[unit or "MWh"],
+                    "unit": resolved_unit,
+                    "factor": _KWH_FACTORS[resolved_unit],
                     "warning": ". ".join(reasons)
                     + ". Hãy kiểm tra đơn vị trước khi xác nhận.",
                 }
@@ -391,7 +698,7 @@ def apply_mapping(
         values = finite_readings(raw)
         if target in _BOUNDED_FIELDS:
             values = values.where(values.between(0, _BOUNDED_FIELDS[target]))
-        elif target != "temp_c":
+        elif not (target == "temp_c" or target.endswith("_temp_c") or target.startswith("reactive_power")):
             values = values.where(values.ge(0))
         result[target] = values
         count = int((text.notna() & values.isna()).sum())
@@ -403,8 +710,9 @@ def apply_mapping(
     ordered_columns = [column for column in CANONICAL_COLUMNS if column in result.columns]
     result = result.loc[:, ordered_columns]
     if "temp_c" in result.columns:
-        base_temp = (load_config()["cdd_base_temp_c"] if cdd_base_temp_c is None
-                     else config_number(cdd_base_temp_c, "cdd_base_temp_c"))
+        base_temp = 24.0 if cdd_base_temp_c is None else config_number(
+            cdd_base_temp_c, "cdd_base_temp_c"
+        )
         temperature = result["temp_c"]
         result["cdd"] = (temperature - base_temp).clip(lower=0)
     if issues:

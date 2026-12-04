@@ -6,6 +6,7 @@ from json import dumps
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 
+import pandas as pd
 import pytest
 
 import weather_api
@@ -13,6 +14,7 @@ from weather_api import (
     WEATHER_STATION_PRESETS,
     WeatherAPIError,
     fetch_historical_daily_weather,
+    fetch_historical_weather,
     fetch_hourly_weather,
 )
 
@@ -190,3 +192,91 @@ def test_historical_weather_validation_and_station_presets(monkeypatch: pytest.M
     for lat, lon in WEATHER_STATION_PRESETS.values():
         assert -90 <= lat <= 90
         assert -180 <= lon <= 180
+
+
+def test_archive_historical_weather_chunks_long_daily_ranges_and_caches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    weather_api._fetch_historical_weather_cached.cache_clear()
+    requests: list[dict[str, list[str]]] = []
+
+    def fake_urlopen(request, *, timeout):
+        url = urlsplit(request.full_url)
+        query = parse_qs(url.query)
+        assert url.scheme == "https"
+        assert url.netloc == "archive-api.open-meteo.com"
+        assert url.path == "/v1/archive"
+        assert timeout == 8.0
+        requests.append(query)
+        days = pd.date_range(query["start_date"][0], query["end_date"][0]).strftime("%Y-%m-%d").tolist()
+        payload = {
+            "timezone": "Asia/Ho_Chi_Minh",
+            "daily": {
+                "time": days,
+                "temperature_2m_mean": [27.0] * len(days),
+                "temperature_2m_min": [24.0] * len(days),
+                "temperature_2m_max": [30.0] * len(days),
+                "relative_humidity_2m_mean": [72.0] * len(days),
+            },
+        }
+        return BytesIO(dumps(payload).encode())
+
+    monkeypatch.setattr(weather_api, "urlopen", fake_urlopen)
+    first = fetch_historical_weather(10.7769, 106.7009, "2024-01-01", "2025-02-04")
+    second = fetch_historical_weather(10.7769, 106.7009, "2024-01-01", "2025-02-04")
+
+    assert len(requests) == 2
+    assert requests[0]["daily"] == [
+        "temperature_2m_mean,temperature_2m_min,temperature_2m_max,relative_humidity_2m_mean"
+    ]
+    assert requests[0]["start_date"] == ["2024-01-01"]
+    assert requests[0]["end_date"] == ["2024-12-31"]
+    assert requests[1]["start_date"] == ["2025-01-01"]
+    assert requests[1]["end_date"] == ["2025-02-04"]
+    assert len(first.daily) == 401
+    assert first.daily[0].source == "open-meteo-archive"
+    assert first.daily[-1].humidity_pct == 72.0
+    assert second is first
+    weather_api._fetch_historical_weather_cached.cache_clear()
+
+
+def test_archive_historical_hourly_weather_preserves_dst_repeated_hour(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    weather_api._fetch_historical_weather_cached.cache_clear()
+    epochs = [
+        int(datetime(2026, 11, 1, hour, tzinfo=UTC).timestamp())
+        for hour in (5, 6, 7)
+    ]
+
+    def fake_urlopen(request, *, timeout):
+        url = urlsplit(request.full_url)
+        query = parse_qs(url.query)
+        assert url.netloc == "archive-api.open-meteo.com"
+        assert query["hourly"] == ["temperature_2m,relative_humidity_2m"]
+        assert query["timeformat"] == ["unixtime"]
+        return BytesIO(dumps({
+            "timezone": "America/New_York",
+            "hourly": {
+                "time": epochs,
+                "temperature_2m": [18.0, 17.5, 17.0],
+                "relative_humidity_2m": [70, 72, 74],
+            },
+        }).encode())
+
+    monkeypatch.setattr(weather_api, "urlopen", fake_urlopen)
+    snapshot = fetch_historical_weather(
+        40.7, -74.0, "2026-11-01", "2026-11-01", granularity="hourly"
+    )
+
+    assert snapshot.granularity == "hourly"
+    assert not snapshot.daily
+    assert len(snapshot.hourly) == 3
+    first, repeated, after = snapshot.hourly
+    assert first.timestamp.hour == repeated.timestamp.hour == 1
+    assert first.timestamp.utcoffset() == timedelta(hours=-4)
+    assert repeated.timestamp.utcoffset() == timedelta(hours=-5)
+    assert after.timestamp.hour == 2
+    assert after.timestamp.timestamp() - repeated.timestamp.timestamp() == 3600
+    assert repeated.humidity_pct == 72
+    weather_api._fetch_historical_weather_cached.cache_clear()

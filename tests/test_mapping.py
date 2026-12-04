@@ -15,6 +15,9 @@ from mapping import (
     CANONICAL_COLUMNS,
     apply_mapping,
     detect_unit_issues,
+    find_mapping_template,
+    load_mapping_template,
+    save_mapping_template,
     suggest_mapping,
     validate_mapped_data,
 )
@@ -211,8 +214,8 @@ def test_enriched_sample_preserves_every_source_column(sample: str) -> None:
     """Các CSV mới ánh xạ đủ cột và giữ riêng tổng kWh với phụ tải."""
     raw = pd.read_csv(DATA_DIR / f"{sample}.csv", encoding="utf-8-sig")
     mapping = suggest_mapping(raw, use_ai=False)
-    assert set(mapping.values()) == set(CANONICAL_COLUMNS) - {"occupancy_people", "occupancy_pct"}
-    assert len(mapping) == 31
+    assert set(mapping.values()).issubset(CANONICAL_COLUMNS)
+    assert len(mapping) == len(set(mapping.values())) == 31
     mapped = apply_mapping(raw, mapping, {})
     assert all(target in mapped.columns for target in mapping.values())
     assert mapping["Tong_dien_tieu_thu_kWh"] == "kwh_total"
@@ -288,3 +291,150 @@ def test_apply_mapping_rejects_non_numeric_and_boolean_unit_factors(bad_factor: 
     mapping = {"Ngày": "timestamp", "Chiller (kWh)": "kwh_chiller"}
     with pytest.raises(ValueError, match="hữu hạn dương"):
         apply_mapping(raw, mapping, {"Chiller (kWh)": bad_factor})
+
+
+def test_haystack_industrial_columns_map_and_apply_cleanly() -> None:
+    """Nhận diện các biến vận hành công nghiệp theo Project Haystack và chuẩn hóa giá trị."""
+    raw = pd.DataFrame({
+        "Ngay": ["2026-03-01", "2026-03-02"],
+        "Tong_dien_tieu_thu_kWh": [1200.0, 1300.0],
+        "CHW Leaving Temp (C)": [-2.5, 6.8],
+        "Nhiệt độ nước lạnh hồi (°C)": [12.1, 12.5],
+        "CHW Flow (m3/h)": [85.0, 90.0],
+        "Compressed Air Pressure (bar)": [6.8, 7.1],
+        "Steam Flow (tph)": [4.2, 4.5],
+        "Steam Pressure (bar)": [8.5, 8.7],
+        "VFD Freq (Hz)": [42.5, 48.0],
+        "Elec Current Phase A (A)": [110.0, 115.0],
+        "Dong_dien_pha_B_A": [108.0, 112.0],
+        "Current L3 (A)": [109.0, 114.0],
+        "Voltage Phase A (V)": [220.0, 221.0],
+        "Dien_ap_pha_B_V": [219.0, 220.0],
+        "Voltage L3 (V)": [221.0, 222.0],
+        "Reactive Power Phase A (kVAR)": [15.0, -4.0],
+        "Cong_suat_phan_khang_pha_B_kVAR": [14.0, 16.0],
+        "Reactive Power L3 (kVAR)": [13.5, 15.5],
+    })
+    suggested = suggest_mapping(raw, use_ai=False)
+    assert suggested == {
+        "Ngay": "timestamp",
+        "Tong_dien_tieu_thu_kWh": "kwh_total",
+        "CHW Leaving Temp (C)": "chw_supply_temp_c",
+        "Nhiệt độ nước lạnh hồi (°C)": "chw_return_temp_c",
+        "CHW Flow (m3/h)": "chw_flow_m3h",
+        "Compressed Air Pressure (bar)": "compressed_air_pressure_bar",
+        "Steam Flow (tph)": "steam_flow_tph",
+        "Steam Pressure (bar)": "steam_pressure_bar",
+        "VFD Freq (Hz)": "vfd_freq_hz",
+        "Elec Current Phase A (A)": "current_phase_a_a",
+        "Dong_dien_pha_B_A": "current_phase_b_a",
+        "Current L3 (A)": "current_phase_c_a",
+        "Voltage Phase A (V)": "voltage_phase_a_v",
+        "Dien_ap_pha_B_V": "voltage_phase_b_v",
+        "Voltage L3 (V)": "voltage_phase_c_v",
+        "Reactive Power Phase A (kVAR)": "reactive_power_phase_a_kvar",
+        "Cong_suat_phan_khang_pha_B_kVAR": "reactive_power_phase_b_kvar",
+        "Reactive Power L3 (kVAR)": "reactive_power_phase_c_kvar",
+    }
+    mapped = apply_mapping(raw, suggested, {})
+    assert mapped["chw_supply_temp_c"].tolist() == [-2.5, 6.8]
+    assert mapped["reactive_power_phase_a_kvar"].tolist() == [15.0, -4.0]
+    assert mapped["vfd_freq_hz"].tolist() == [42.5, 48.0]
+    assert validate_mapped_data(mapped) == []
+
+
+def test_detect_unit_issues_ignores_first_ten_percent_holiday_rows_and_uses_p50_p75() -> None:
+    """10% dòng đầu là nghỉ lễ/giờ bằng 0 không gây cảnh báo giả, nhưng vẫn phát hiện Wh và MWh theo P50/P75."""
+    n = 100
+    holiday = 10
+    status = ["Le_tet"] * holiday + ["Hoat_dong"] * (n - holiday)
+    op_hours = [0.0] * holiday + [16.0] * (n - holiday)
+
+    # 10% dòng đầu có tải chờ rất nhỏ (0.2 kWh), nhưng 90% dòng vận hành là 400-500 kWh.
+    chiller_ok = [0.2] * holiday + [400.0 + (i % 5) * 25.0 for i in range(n - holiday)]
+    prod_kwh = [500.0] * holiday + [800.0 + (i % 4) * 30.0 for i in range(n - holiday)]
+    light_kwh = [300.0] * holiday + [350.0 + (i % 3) * 20.0 for i in range(n - holiday)]
+    df_ok = pd.DataFrame({
+        "Trang_thai_van_hanh": status,
+        "So_gio_van_hanh": op_hours,
+        "Chiller_kWh": chiller_ok,
+        "Prod_kWh": prod_kwh,
+        "Light_kWh": light_kwh,
+    })
+    mapping_ok = suggest_mapping(df_ok, use_ai=False)
+    assert detect_unit_issues(df_ok, mapping_ok) == []
+
+    # Cột ghi bằng MWh khi hoạt động (0.4 - 0.5 MWh) dù kỳ nghỉ không có lỗi lệch lớn.
+    df_mwh = df_ok.copy()
+    df_mwh["Chiller_kWh"] = [0.2] * holiday + [0.42 + (i % 5) * 0.02 for i in range(n - holiday)]
+    mwh_issues = detect_unit_issues(df_mwh, mapping_ok)
+    assert len(mwh_issues) == 1
+    assert (mwh_issues[0]["column"], mwh_issues[0]["unit"], mwh_issues[0]["factor"]) == ("Chiller_kWh", "MWh", 1000.0)
+    assert "P50" in mwh_issues[0]["warning"] and "P75" in mwh_issues[0]["warning"]
+
+    # Cột ghi bằng Wh khi hoạt động (400,000 - 500,000 Wh), còn kỳ nghỉ là 200 Wh.
+    df_wh = df_ok.copy()
+    df_wh["Chiller_kWh"] = [200.0] * holiday + [420_000.0 + (i % 5) * 20_000.0 for i in range(n - holiday)]
+    wh_issues = detect_unit_issues(df_wh, mapping_ok)
+    assert len(wh_issues) == 1
+    assert (wh_issues[0]["column"], wh_issues[0]["unit"], wh_issues[0]["factor"]) == ("Chiller_kWh", "Wh", 0.001)
+
+
+def test_mapping_template_save_load_and_priority_over_keyword_and_gemini(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lưu template theo nhà máy và tự động áp dụng trước khi gọi từ khóa hay Gemini."""
+    template_df = pd.DataFrame({
+        "Col_Time": ["2026-01-01"],
+        "Col_Main": [1500.0],
+        "Col_Custom_Aux": [1.8],
+        "Col_CHW_Out": [7.2],
+    })
+    custom_mapping = {
+        "Col_Time": "timestamp",
+        "Col_Main": "kwh_total",
+        "Col_Custom_Aux": "kwh_other",
+        "Col_CHW_Out": "chw_supply_temp_c",
+    }
+    template_id = save_mapping_template(
+        "Nhà máy Alpha",
+        template_df,
+        custom_mapping,
+        unit_factors={"Col_Custom_Aux": 1000.0},
+    )
+    assert template_id > 0
+
+    # Đọc lại theo tên nhà máy.
+    loaded = load_mapping_template("Nhà máy Alpha", template_df)
+    assert loaded is not None
+    assert loaded["mapping"] == custom_mapping
+    assert loaded["unit_factors"] == {"Col_Custom_Aux": 1000.0}
+
+    # Upload file mới có cấu trúc cột giống (đổi thứ tự cột) -> tự áp dụng template trước _keyword_mapping và Gemini.
+    reordered_df = template_df[["Col_CHW_Out", "Col_Custom_Aux", "Col_Main", "Col_Time"]].copy()
+
+    def fail_keyword(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+        raise AssertionError("Không được gọi _keyword_mapping khi template đã khớp toàn bộ cột.")
+
+    def fail_gemini(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("Không được gọi Gemini khi template đã khớp toàn bộ cột.")
+
+    with monkeypatch.context() as scoped_patch:
+        scoped_patch.setenv("GEMINI_API_KEY", "test-key")
+        scoped_patch.setattr(mapping_module, "_keyword_mapping", fail_keyword)
+        scoped_patch.setattr(mapping_module, "create_client", fail_gemini)
+
+        suggested = suggest_mapping(reordered_df, use_ai=True, customer_name="Nhà máy Alpha")
+        assert suggested == {col: custom_mapping[col] for col in reordered_df.columns}
+
+    # Tự động khớp không cần truyền customer_name khi file mới có thêm 1 cột mới (tương đồng 4/5 = 0.8).
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    extended_df = reordered_df.assign(Steam_Flow_tph=[3.5])
+    matched = find_mapping_template(extended_df)
+    assert matched is not None and matched["customer_name"] == "Nhà máy Alpha"
+    suggested_ext = suggest_mapping(extended_df, use_ai=False)
+    assert suggested_ext["Col_Custom_Aux"] == "kwh_other"
+    assert suggested_ext["Steam_Flow_tph"] == "steam_flow_tph"
+
+    # Không rò rỉ sang khách hàng khác nếu chỉ định tên khác.
+    assert load_mapping_template("Nhà máy Beta", template_df) is None

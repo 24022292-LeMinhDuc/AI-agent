@@ -19,6 +19,9 @@ seu_threshold: 0.8  # Chọn các phụ tải đến khi đạt 80% năng lượ
 
 # Ngưỡng kiểm tra mô hình của dự án. Ngưỡng ngày do dự án chọn.
 mv_standards:
+  hourly:
+    max_cv_rmse_pct: 30.0
+    max_abs_nmbe_pct: 10.0
   daily:
     max_cv_rmse_pct: 25.0
     max_abs_nmbe_pct: 10.0
@@ -41,20 +44,32 @@ financial_assumptions:
   default_lifetime_years: 10  # Default project lifetime in years
   default_opex_pct_of_capex: 0.02  # OPEX as % of CAPEX per year
 
-# Kịch bản đầu tư mẫu. Tuổi thọ và OPEX kế thừa financial_assumptions.
+# Các hạng mục đo dùng số liệu của dự án. Hạng mục cải tạo đặc thù giữ saving_pct làm giả định.
 opportunities:
   - name: Tối ưu hệ thống chiller
     applies_to: kwh_chiller
+    method: assumed
     saving_pct: 0.10
     capex_vnd: 100000000
   - name: Tối ưu hệ thống khí nén
     applies_to: kwh_compressed_air
-    saving_pct: 0.08
+    method: idle_load
+    recoverable_idle_load_fraction: 0.50
     capex_vnd: 50000000
   - name: Nâng cấp hệ thống chiếu sáng
     applies_to: kwh_lighting
+    method: assumed
     saving_pct: 0.12
     capex_vnd: 30000000
+  - name: Dịch chuyển phụ tải khỏi giờ cao điểm
+    applies_to: kwh_total
+    method: tou_shift
+    shiftable_peak_fraction: 0.10
+    capex_vnd: 15000000
+  - name: Bù công suất phản kháng
+    applies_to: kwh_total
+    method: power_factor_penalty
+    capex_vnd: 20000000
 
 ghg_assumptions:
   default_grid_ef_kgco2e_per_kwh: *grid_ef_2023

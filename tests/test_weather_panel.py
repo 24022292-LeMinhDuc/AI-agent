@@ -11,6 +11,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import db
+import ui.pages.data as data_page
 import weather_panel
 from weather_api import (
     DailyWeatherReading,
@@ -218,3 +219,64 @@ def test_historical_weather_enrichment_fills_dataset_without_temperature(monkeyp
     assert store["df"]["temp_c"].iloc[0] == pytest.approx(27.0)
     assert store["df"]["cdd"].iloc[0] == pytest.approx(3.0)
     assert store["analysis_results"]["dashboard"]["result"]["summary"]["cdd_total"] > 0
+
+
+def test_data_page_archive_button_merges_weather_after_mapping(monkeypatch, tmp_path: Path) -> None:
+    """Trang Dữ liệu tải Archive sau mapping rồi ghép biến khí hậu vào các frame kiểm toán."""
+    calls: list[tuple[float, float, str, str, str]] = []
+
+    def fake_historical(lat: float, lon: float, start_date: str, end_date: str, granularity: str):
+        calls.append((lat, lon, start_date, end_date, granularity))
+        days = pd.date_range(start_date, end_date)
+        return HistoricalWeatherSnapshot(
+            timezone="Asia/Ho_Chi_Minh",
+            latitude=lat,
+            longitude=lon,
+            fetched_at=NOW,
+            daily=tuple(
+                DailyWeatherReading(
+                    day=day.date(),
+                    temp_mean_c=27.0,
+                    temp_min_c=24.0,
+                    temp_max_c=31.0,
+                    humidity_pct=72.0,
+                )
+                for day in days
+            ),
+        )
+
+    monkeypatch.setattr(data_page, "fetch_historical_weather", fake_historical)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "runs.db")
+    csv_content = (
+        "Ngay,San_luong_tan,Dien_chiller_kWh,Tong_dien_tieu_thu_kWh\n"
+        + "\n".join(
+            f"2026-06-{day:02d},{50 + day},{1000 + day * 40},{3000 + day * 50}"
+            for day in range(1, 11)
+        )
+    ).encode("utf-8")
+
+    app = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
+    app.file_uploader[0].set_value(("meter_only.csv", csv_content, "text/csv"))
+    app.run()
+    fingerprint = app.session_state["store"]["upload_fingerprint"]
+    app.button(key=f"confirm_{fingerprint}").click().run()
+
+    assert not app.exception
+    assert not calls
+    assert "temp_c" not in app.session_state["store"]["df"].columns
+    app.button(key="data_weather_fetch_historical").click().run()
+
+    store = app.session_state["store"]
+    assert not app.exception
+    assert calls == [(10.7769, 106.7009, "2026-06-01", "2026-06-10", "daily")]
+    assert store["weather_source"] == "open-meteo-archive"
+    assert store["weather_metadata"]["source"] == "open-meteo-archive"
+    assert store["weather_metadata"]["date_start"] == "2026-06-01"
+    assert store["weather_metadata"]["date_end"] == "2026-06-10"
+    for frame_key in ("df", "measured_df", "clean_df"):
+        assert "temp_c" in store[frame_key].columns
+        assert "humidity_pct" in store[frame_key].columns
+        assert "outdoor_humidity_pct" in store[frame_key].columns
+        assert store[frame_key]["temp_c"].iloc[0] == pytest.approx(27.0)
+        assert store[frame_key]["humidity_pct"].iloc[0] == pytest.approx(72.0)

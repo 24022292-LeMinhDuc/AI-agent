@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import db
+from agent import run_tool
 from scripts.verify_numbers import verify_answer, verify_results
 
 
@@ -44,6 +45,17 @@ def test_verify_answer_reports_unsupported_number(
     assert result["unmatched_numbers"] == [{"text": "1,050", "matched": False}]
 
 
+def test_number_words_are_not_silently_accepted_as_verified_quantities() -> None:
+    spelled = verify_results(
+        "Tiết kiệm một trăm kWh [run_id: 8].", {8: {"saved_kwh": 100}}
+    )
+    assert spelled["verified"] is False
+    assert spelled["unmatched_numbers"] == [{"text": "một trăm", "matched": False}]
+    assert verify_results(
+        "Giảm một nửa, tương đương 50% [run_id: 9].", {9: {"savings_pct": 50}}
+    )["verified"] is True
+
+
 def test_verifies_display_precision_units_and_localized_numbers() -> None:
     from verification import verify_results as shared_verifier
 
@@ -68,6 +80,66 @@ def test_verifies_numbers_against_their_own_citation() -> None:
     assert not partial["verified"]
     assert partial["missing_citations"] == ["1200"]
     assert verify_results("Điện 1200 kWh [run_id: 1], kỳ sau 800 kWh [run_id: 2].", runs)["verified"]
+
+
+def test_verifies_derived_difference_and_percent_only_within_one_context() -> None:
+    runs = {
+        31: {"comparison": {"baseline_kwh": 1200, "reporting_kwh": 1000}},
+        32: {"comparison": {"baseline_kwh": 1200}},
+        33: {"comparison": {"reporting_kwh": 1000}},
+    }
+
+    result = verify_results(
+        "Giảm 200 kWh, tương đương 16.67% [run_id: 31].", runs
+    )
+
+    assert result["verified"] is True
+    assert result["unmatched_numbers"] == []
+    period_runs = {
+        34: {"month_a": {"total_kwh": 1200}, "month_b": {"total_kwh": 1000}}
+    }
+    assert verify_results(
+        "Giảm 200 kWh, thay đổi 16.67% [run_id: 34].", period_runs
+    )["verified"] is True
+    savings_run = {36: {"expected_kwh": 1200, "actual_kwh": 1000}}
+    assert verify_results(
+        "Tiết kiệm 200 kWh, tỷ lệ tiết kiệm 16.67% [run_id: 36].", savings_run
+    )["verified"] is True
+    different_meters = {35: {"kwh_chiller": 1200, "kwh_lighting": 1000}}
+    assert not verify_results(
+        "Giảm 200 kWh [run_id: 35].", different_meters
+    )["verified"]
+    # Các giá trị 1200 và 1000 ở hai run khác nhau không tạo thành fact mới.
+    split_runs = verify_results(
+        "Giảm 200 kWh [run_id: 32] [run_id: 33].", runs
+    )
+    assert split_runs["verified"] is False
+    assert split_runs["unmatched_numbers"] == [{"text": "200", "matched": False}]
+
+
+def test_math_eval_logs_percentage_result_as_a_verifiable_run(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "runs.db")
+    store = {"run_scope_id": "math-test"}
+
+    result = run_tool(
+        "math_eval",
+        {"expression": "(1200 + 800 - 1000) / 1000 * 100"},
+        store,
+    )
+
+    assert result["result"]["value"] == 100
+    run = db.get_run(result["run_id"], scope_id="math-test")
+    assert run is not None
+    assert run["tool"] == "math_eval"
+    assert verify_results(
+        f"Tăng 100% [run_id: {result['run_id']}].",
+        {result["run_id"]: run["result"]},
+    )["verified"] is True
+    assert "error" in run_tool(
+        "math_eval", {"expression": "2 ** 10"}, store
+    )["result"]
 
 
 @pytest.mark.parametrize(("text", "verified"), [

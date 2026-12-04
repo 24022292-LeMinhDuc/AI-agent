@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -12,42 +11,20 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import db
 from verification import extract_run_ids, verify_results
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_DB_PATH = PROJECT_ROOT / "runs.db"
 
-
-def _read_run_results(db_path: Path, run_ids: list[int]) -> dict[int, Any]:
-    """Đọc kết quả run chỉ ở chế độ read-only."""
-    if not run_ids or not db_path.exists():
-        return {}
-    uri = db_path.resolve().as_uri() + "?mode=ro"
-    try:
-        connection = sqlite3.connect(uri, uri=True)
-    except sqlite3.Error:
-        return {}
-    try:
-        results: dict[int, Any] = {}
-        for run_id in run_ids:
-            if run_id > 2**63 - 1:
-                continue
-            row = connection.execute(
-                "SELECT result_json FROM runs WHERE run_id = ?", (run_id,)
-            ).fetchone()
-            if row is not None:
-                results[run_id] = json.loads(row[0])
-        return results
-    except (sqlite3.Error, json.JSONDecodeError):
-        return {}
-    finally:
-        connection.close()
-
-
-def verify_answer(answer: str, db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, Any]:
-    """Kiểm tra số trong câu trả lời với kết quả các run được trích dẫn."""
+def verify_answer(answer: str, db_path: Path | str | None = None) -> dict[str, Any]:
+    """Đọc chứng cứ ở chế độ read-only, kể cả artifact và SQLite phiên bản cũ."""
     run_ids = extract_run_ids(answer)
-    return verify_results(answer, _read_run_results(Path(db_path), run_ids))
+    valid_ids = [rid for rid in run_ids if rid <= 2**63 - 1]
+    repo = db.repository() if db_path is None else db.RunRepository(sqlite_path=Path(db_path))
+    try:
+        records = repo.get_runs(valid_ids, readonly=True)
+    except (sqlite3.Error, db.StorageError, ValueError):
+        records = {}
+    return verify_results(answer, {rid: row["result"] for rid, row in records.items()})
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -55,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("answer", nargs="?", help="Câu trả lời cần kiểm tra")
     parser.add_argument("--file", type=Path, help="Đọc câu trả lời từ file UTF-8")
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH, help="Đường dẫn runs.db")
+    parser.add_argument("--db", type=Path, help="Chọn tệp SQLite thay cho DATABASE_URL")
     args = parser.parse_args(argv)
     if args.answer and args.file:
         parser.error("Chỉ dùng một trong answer hoặc --file.")

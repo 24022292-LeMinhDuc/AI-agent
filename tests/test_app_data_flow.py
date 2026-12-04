@@ -13,6 +13,7 @@ from streamlit.testing.v1 import AppTest
 
 import agent
 import db
+import gemini_service
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -154,6 +155,7 @@ def test_opportunity_handoff_carries_saved_run_to_agent(
 ) -> None:
     """Nút hỏi AI gửi run nguồn của cơ hội thay vì tự dựng số liệu."""
     monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+    monkeypatch.setattr(gemini_service, "check_connection", lambda: gemini_service.ConnectionStatus("mock-model"))
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "runs.db")
     captured: dict[str, object] = {}
 
@@ -190,6 +192,7 @@ def test_opportunity_handoff_carries_saved_run_to_agent(
 
 def test_chat_displays_verification_badges_and_warning_details(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+    monkeypatch.setattr(gemini_service, "check_connection", lambda: gemini_service.ConnectionStatus("mock-model"))
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "runs.db")
     app = AppTest.from_file(str(PROJECT_ROOT / "app.py")).run()
     store = app.session_state["store"]
@@ -208,7 +211,7 @@ def test_chat_displays_verification_badges_and_warning_details(monkeypatch, tmp_
     for _ in range(2):
         assert not app.exception
         badges = [element.value for element in app.markdown]
-        assert ":green-badge[Đã đối chiếu runs.db]" in badges
+        assert ":green-badge[Đã đối chiếu lịch sử]" in badges
         assert ":blue-badge[Đã tự hiệu chỉnh & xác thực]" in badges
         assert ":yellow-badge[Cảnh báo có số liệu chưa khớp]" in badges
         captions = [element.value for element in app.caption]

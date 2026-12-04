@@ -9,15 +9,71 @@ from typing import Any
 import pandas as pd
 import pytest
 import yaml
+from streamlit.testing.v1 import AppTest
 
 import db
 from agent import run_tool
 from mapping import apply_mapping, suggest_mapping
 from report import build_report_data
 from tools import clean, enpi_regression, list_opportunities, seu_pareto, total_kwh
+from project_config import create_project, load_project_config, save_project_config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "data"
+
+
+def test_project_configs_are_independent_and_used_by_tools(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "projects.db")
+    first = create_project("Nhà máy A")
+    second = create_project("Nhà máy B")
+    first_config = first["config"]
+    first_config.update(
+        tariff_vnd_per_kwh=3000,
+        emission_factor_kg_per_kwh=0.4,
+        opportunities=[{
+            "name": "Cải tạo thiết bị A",
+            "applies_to": "kwh_chiller",
+            "method": "assumed",
+            "saving_pct": 0.2,
+            "capex_vnd": 1_000_000,
+        }],
+    )
+    save_project_config(first["project_id"], "Nhà máy A", first_config)
+
+    assert load_project_config(first["project_id"])["tariff_vnd_per_kwh"] == 3000
+    assert isinstance(load_project_config(second["project_id"])["tariff_vnd_per_kwh"], dict)
+    with db.repository().connection() as connection:
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(project_configs)")}
+    assert columns == {"project_id", "name", "config_json", "updated_at"}
+
+    store = {
+        "project_id": first["project_id"],
+        "project_name": "Nhà máy A",
+        "mapping_confirmed": True,
+        "run_scope_id": "project-a-run",
+        "df": pd.DataFrame({
+            "timestamp": pd.to_datetime(["2025-01-01", "2025-01-02"]),
+            "kwh_chiller": [100.0, 100.0],
+        }),
+    }
+    response = run_tool("list_opportunities", {}, store)
+    result, = response["result"]
+    assert result["saved_kwh"] == pytest.approx(7_300)
+    assert result["saved_vnd"] == pytest.approx(21_900_000)
+    assert result["co2_tonnes"] == pytest.approx(2.92)
+
+
+def test_project_settings_form_persists_project_tariff(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "project-ui.db")
+    app = AppTest.from_file(str(PROJECT_ROOT / "app.py")).run()
+    project_id = app.session_state["store"]["project_id"]
+
+    app.number_input[0].set_value(5000)
+    app.form_submit_button[0].click().run()
+
+    config = load_project_config(project_id)
+    assert config["tariff_vnd_per_kwh"]["peak"] == pytest.approx(5000)
+    assert not app.exception
 
 EXPECTED_FIELDS = {
     "Ngay": "timestamp",
@@ -90,7 +146,11 @@ def test_acceptance_full_year_pipeline_finishes_under_ten_seconds(
     assert "kwh_total" not in seu.index
     assert not seu.empty
     assert enpi["coefficients"]
-    assert len(opportunities) == 3
+    assert len(opportunities) == 5
+    assert {item["estimation_method"] for item in opportunities} == {"measured", "assumed"}
+    assert any(item["method"] == "tou_shift" for item in opportunities)
+    assert any(item["method"] == "idle_load" for item in opportunities)
+    assert any(item["method"] == "power_factor_penalty" for item in opportunities)
     assert elapsed < 10.0
 
 
