@@ -1,0 +1,12 @@
+asset_code,name,category,rated_power_kw,rated_capacity,capacity_unit,has_vfd,efficiency_rated,operating_hours_yr,install_year,notes
+CH-01,Chiller ly tâm giải nhiệt nước số 1,chiller,260.0,400.0,RT,True,0.90,5200,2021,Chiller chính có biến tần trên máy nén và bơm nước lạnh (nameplate đầy đủ)
+CH-02,Chiller trục vít dự phòng số 2,chiller,180.0,250.0,RT,False,0.84,1800,2017,Chạy hỗ trợ giờ cao điểm mùa nóng
+BLR-01,Lò hơi đốt dầu DO 4 tấn/giờ,boiler,35.0,4.0,tấn hơi/h,False,0.86,4800,2018,Công suất điện quạt gió và bơm cấp lò hơi; nhiên liệu chính dầu DO (nameplate đầy đủ)
+COMP-01,Máy nén khí trục vít chính,compressor,110.0,18.5,m3/min,True,0.92,5400,2022,Máy nén khí biến tần cấp áp 7.5 bar
+COMP-02,Máy nén khí piston phụ trợ (non tải),compressor,90.0,12.0,m3/min,False,0.81,4200,2014,Thường xuyên chạy non tải dưới 35% công suất định mức cần rà soát điều áp
+MTR-01,Động cơ máy đùn dây chuyền 1,motor,320.0,25.0,tấn/ca,True,0.94,5400,2021,Động cơ chính gắn VFD tải biến thiên theo sản lượng
+MTR-02,Động cơ dây chuyền nghiền & trộn 2,motor,280.0,20.0,tấn/ca,False,0.89,5000,2016,Khởi động sao-tam giác trực tiếp chưa lắp biến tần
+MTR-03,Bơm nước giải nhiệt tháp (non tải),motor,75.0,220.0,m3/h,False,0.85,5800,2015,Chạy tiết lưu van xả cố định nên chạy non tải kéo dài
+HVAC-01,Hệ thống AHU & thông gió xưởng,hvac,65.0,45000.0,CMH,False,0.86,5200,2019,Quạt cấp khí tươi và hút bụi khu vực sản xuất
+LGT-01,Hệ thống chiếu sáng nhà xưởng & kho,lighting,60.0,12000.0,m2,False,0.88,5500,2020,Đèn highbay LED 150W và đèn văn phòng
+OTH-01,Trạm xử lý nước thải & phụ trợ khác,other,45.0,500.0,m3/ngày,False,0.83,6200,2018,Bơm chìm máy thổi khí xử lý nước thải và tải văn phòng

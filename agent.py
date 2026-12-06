@@ -14,6 +14,8 @@ from pydantic import ValidationError
 
 import db
 import tools as energy_tools
+from analytics.assets import analyze_equipment_utilization
+from analytics.retrofit_isolation import evaluate_ipmvp_option_a, evaluate_ipmvp_option_b
 from energy_baseline import DEFAULT_HDD_BASE_TEMP_C, normalized_baseline
 from llm_provider import (
     Content, FunctionResponse, GenerationConfig, LLMSession, Part, Tool,
@@ -42,6 +44,8 @@ SYSTEM_PROMPT = (
     "Thiếu dữ liệu thì nói rõ. Khuyến nghị cần kỹ sư duyệt. Tỷ lệ tiết kiệm của cơ hội là giả định. "
     "Khi giải thích đường cơ sở, nêu độ phủ dữ liệu và xem chênh lệch là ước tính từ mô hình."
     " Chỉ áp dụng điều chỉnh phi thường lệ đã được người dùng cung cấp."
+    " Tuyệt đối không khuyến nghị các cơ hội tiết kiệm (ECM) có sanity_status là BLOCKED; phải nêu rõ ECM đó bị loại trừ và giải thích lý do từ sanity_flags."
+    " Nếu ECM có sanity_status là WARNING hoặc có cảnh báo danh mục portfolio_sanity_flags, phải chủ động nêu rõ cảnh báo kỹ thuật đi kèm."
 )
 
 
@@ -83,7 +87,10 @@ def run_tool(name: str, args: dict[str, Any], store: dict[str, Any]) -> dict[str
                     "list_opportunities"} and not isinstance(config, dict):
             raise ValueError("Cấu hình 'config' cần là một bảng trong store.")
 
-        if name in {"dataset_summary", "audit_overview", "dashboard_data", "energy_baseline", "energy_balance", "tariff_power_quality"} and not store.get("mapping_confirmed"):
+        if name in {
+            "dataset_summary", "audit_overview", "dashboard_data", "energy_baseline",
+            "energy_balance", "tariff_power_quality", "analyze_equipment_utilization",
+        } and not store.get("mapping_confirmed"):
             raise ValueError("Cần xác nhận mapping trước khi đọc dữ liệu phân tích.")
         if name == "math_eval":
             result = {"value": energy_tools.math_eval(args["expression"])}
@@ -224,6 +231,9 @@ def run_tool(name: str, args: dict[str, Any], store: dict[str, Any]) -> dict[str
                 granularity=args.get("granularity", "daily"),
                 hdd_base_temp_c=config.get("hdd_base_temp_c", DEFAULT_HDD_BASE_TEMP_C),
                 mv_standards=config.get("mv_standards"),
+                meter_accuracy_pct=(
+                    config.get("meter_accuracy_pct") if isinstance(config, dict) else None
+                ),
                 project_id=project_id,
             )
             result["energy_col"] = meter
@@ -250,6 +260,76 @@ def run_tool(name: str, args: dict[str, Any], store: dict[str, Any]) -> dict[str
                 project_id=project_id,
                 config=config,
             )
+        elif name == "analyze_equipment_utilization":
+            if audit_df is None or ("measured_df" not in store and audit_df is store.get("clean_df")):
+                raise ValueError("Cần dữ liệu đo đã ánh xạ trước khi làm sạch.")
+            equipment_assets = (
+                db.list_equipment_assets(project_id)
+                if isinstance(project_id, str) and project_id.strip()
+                else []
+            )
+            result = analyze_equipment_utilization(
+                audit_df,
+                equipment_assets,
+                category=args.get("category"),
+                asset_code=args.get("asset_code"),
+            )
+        elif name == "retrofit_isolation_mv":
+            cfg = config if isinstance(config, dict) else {}
+            meter_acc = (
+                args["meter_accuracy_pct"]
+                if "meter_accuracy_pct" in args
+                else cfg.get("meter_accuracy_pct", 1.0)
+            )
+            mv_cfg = cfg.get("mv_standards", {}) if isinstance(cfg.get("mv_standards"), dict) else {}
+            conf_level = (
+                args["confidence_level"]
+                if "confidence_level" in args
+                else mv_cfg.get("confidence_level", 0.90)
+            )
+            if args["option"] == "option_a":
+                base_kw = (
+                    args["baseline_power_samples_kw"]
+                    if "baseline_power_samples_kw" in args
+                    else args["baseline_power_kw"]
+                )
+                post_kw = (
+                    args["post_power_samples_kw"]
+                    if "post_power_samples_kw" in args
+                    else args["post_power_kw"]
+                )
+                hours = (
+                    args["stipulated_hours_yr"]
+                    if "stipulated_hours_yr" in args
+                    else cfg.get("stipulated_hours_yr")
+                )
+                if hours is None:
+                    raise ValueError(
+                        "Option A cần số giờ vận hành cố định 'stipulated_hours_yr' trong tham số hoặc cấu hình dự án."
+                    )
+                result = evaluate_ipmvp_option_a(
+                    base_kw,
+                    post_kw,
+                    hours,
+                    meter_accuracy_pct=meter_acc,
+                    confidence_level=conf_level,
+                    equipment_name=args.get("equipment_name"),
+                )
+            else:
+                if not store.get("mapping_confirmed"):
+                    raise ValueError("Cần xác nhận mapping trước khi đọc dữ liệu phân tích.")
+                if audit_df is None or ("measured_df" not in store and audit_df is store.get("clean_df")):
+                    raise ValueError("Cần dữ liệu đo đã ánh xạ trước khi làm sạch.")
+                result = evaluate_ipmvp_option_b(
+                    audit_df,
+                    args["energy_col"],
+                    baseline_start=args["baseline_start"],
+                    baseline_end=args["baseline_end"],
+                    reporting_start=args["reporting_start"],
+                    reporting_end=args["reporting_end"],
+                    meter_accuracy_pct=meter_acc,
+                    confidence_level=conf_level,
+                )
     except (ArithmeticError, ValueError, TypeError, KeyError, IndexError, db.StorageError) as exc:
         result = {"error": f"Không thể chạy công cụ {name}: {exc}"}
 

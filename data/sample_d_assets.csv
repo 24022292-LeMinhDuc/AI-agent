@@ -1,0 +1,7 @@
+asset_code,name,category,rated_power_kw,rated_capacity,capacity_unit,has_vfd,efficiency_rated,operating_hours_yr,install_year,notes
+CH-01,Chiller giải nhiệt gió biến tần,chiller,85.0,130.0,RT,True,0.90,4600,2023,Chiller tối ưu điều khiển giảm 15% điện từ 01/2027 (nameplate đầy đủ)
+MTR-01,Động cơ dây chuyền gia công CNC,motor,120.0,4.5,tấn/h,True,0.93,4400,2022,Động cơ trục chính gắn VFD chạy theo ca sản xuất thứ Hai-Bảy
+MTR-02,Bơm tuần hoàn giải nhiệt máy (non tải),motor,45.0,110.0,m3/h,False,0.83,5200,2015,Động cơ quá cỡ chạy non tải ở mức khoảng 30% công suất định mức
+COMP-01,Máy nén khí trục vít xưởng cơ khí,compressor,45.0,7.2,m3/min,False,0.87,4600,2019,Có hiện tượng rò rỉ khí nén ban đêm cần kiểm tra bảo trì
+HVAC-01,Quạt thông gió & làm mát nhà xưởng,hvac,25.0,22000.0,CMH,False,0.85,4200,2020,Cấp gió tươi khu vực gia công
+LGT-01,Chiếu sáng xưởng gia công & hành lang,lighting,25.0,4500.0,m2,False,0.89,4800,2021,Đèn LED xưởng và đèn trực ban đêm

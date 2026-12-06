@@ -8,6 +8,7 @@ import streamlit as st
 
 PAGES = {
     "Dữ liệu": (1, ":material/upload_file:"),
+    "Thiết bị": (7, ":material/precision_manufacturing:"),
     "Dashboard": (2, ":material/monitoring:"),
     "SEU & EnPI": (3, ":material/query_stats:"),
     "Cơ hội": (4, ":material/energy_savings_leaf:"),

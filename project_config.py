@@ -9,6 +9,9 @@ from typing import Any
 import yaml
 
 DEFAULT_PROJECT_ID = "default-project"
+MV_OPTIONS = ("option_a", "option_b", "option_c")
+DEFAULT_MV_OPTION = "option_c"
+DEFAULT_METER_ACCURACY_PCT = 1.0
 
 
 def config_number(value: object, key: str) -> float:
@@ -117,7 +120,26 @@ def validate_config(config: object) -> dict[str, Any]:
         if demand_charge < 0:
             raise ValueError("Phí công suất phải không âm.")
 
-    return copy.deepcopy(config)
+    mv_option = config.get("mv_option", DEFAULT_MV_OPTION)
+    if not isinstance(mv_option, str) or mv_option not in MV_OPTIONS:
+        raise ValueError("Cấu hình 'mv_option' phải là option_a, option_b hoặc option_c.")
+
+    meter_accuracy = config.get("meter_accuracy_pct", DEFAULT_METER_ACCURACY_PCT)
+    meter_accuracy_val = config_number(meter_accuracy, "meter_accuracy_pct")
+    if not 0.0 <= meter_accuracy_val <= 20.0:
+        raise ValueError("Cấu hình 'meter_accuracy_pct' phải từ 0 đến 20 (%).")
+
+    stipulated_hours = config.get("stipulated_hours_yr")
+    if stipulated_hours is not None:
+        hours_val = config_number(stipulated_hours, "stipulated_hours_yr")
+        if not 0.0 <= hours_val <= 8784.0:
+            raise ValueError("Cấu hình 'stipulated_hours_yr' phải từ 0 đến 8784 giờ/năm.")
+
+    validated = copy.deepcopy(config)
+    validated.setdefault("mv_option", DEFAULT_MV_OPTION)
+    validated.setdefault("meter_accuracy_pct", DEFAULT_METER_ACCURACY_PCT)
+    validated.setdefault("stipulated_hours_yr", None)
+    return validated
 
 
 def create_project(

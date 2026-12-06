@@ -21,8 +21,12 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 import db
 from agent import run_tool
+from analytics.assets import CATEGORY_LABELS_VI
+from analytics.opportunities import summarize_opportunity_portfolio
 from energy_baseline import BASELINE_DRIVER_LABELS
 from llm_provider import GenerationConfig, create_client, generate_content, is_configured
+from pdf_exporter import export_html_to_pdf
+from project_config import load_project_config
 from verification import verify_results
 
 REPORT_TITLE = "Báo cáo kiểm toán năng lượng"
@@ -65,7 +69,23 @@ def build_report_data(store: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(df, pd.DataFrame):
         raise TypeError("Không tìm thấy dữ liệu đã ánh xạ trong store.")
 
-    config = store.get("config", {})
+    config = store.get("config") or {}
+    project_id = store.get("project_id")
+    if not config and isinstance(project_id, str) and project_id.strip():
+        try:
+            config = load_project_config(project_id)
+        except (KeyError, ValueError, sqlite3.Error, db.StorageError):
+            config = {}
+
+    equipment_assets: list[dict[str, Any]] = []
+    if isinstance(project_id, str) and project_id.strip():
+        try:
+            equipment_assets = db.list_equipment_assets(project_id)
+        except (db.StorageError, sqlite3.Error, ValueError):
+            equipment_assets = []
+    if not equipment_assets and isinstance(store.get("equipment_assets"), list):
+        equipment_assets = [dict(item) for item in store["equipment_assets"] if isinstance(item, dict)]
+
     threshold = float(store.get("seu_threshold_value", config.get("seu_threshold", 0.8)))
     default_drivers = ["production_t", "cdd"]
     present_drivers = [column for column in default_drivers if column in df]
@@ -79,16 +99,32 @@ def build_report_data(store: dict[str, Any]) -> dict[str, Any]:
         "enpi": ("enpi", {"total_col": "kwh_total", "drivers": drivers}),
         "opportunities": ("list_opportunities", {}),
     }
-    baseline_args = store.get("baseline_args")
-    if isinstance(baseline_args, dict) and analysis_results.get("energy_baseline"):
+    baseline_entry = analysis_results.get("energy_baseline")
+    baseline_args = store.get("baseline_args") or (
+        baseline_entry.get("args") if isinstance(baseline_entry, dict) else None
+    )
+    if isinstance(baseline_args, dict) and baseline_entry:
         specs["energy_baseline"] = ("energy_baseline", baseline_args)
-    for optional_tool in ("energy_balance", "tariff_power_quality"):
+    for optional_tool, spec_tool in (
+        ("energy_balance", "energy_balance"),
+        ("tariff_power_quality", "tariff_power_quality"),
+        ("retrofit_isolation_mv", "retrofit_isolation_mv"),
+    ):
         if cached := analysis_results.get(optional_tool):
             cached_args = cached.get("args") if isinstance(cached, dict) else None
-            specs[optional_tool] = (
-                optional_tool,
-                cached_args if isinstance(cached_args, dict) else {},
-            )
+            if spec_tool != "retrofit_isolation_mv" or isinstance(cached_args, dict):
+                specs[optional_tool] = (
+                    spec_tool,
+                    cached_args if isinstance(cached_args, dict) else {},
+                )
+    if cached_util := analysis_results.get("equipment_utilization"):
+        cached_util_args = cached_util.get("args") if isinstance(cached_util, dict) else None
+        specs["equipment_utilization"] = (
+            "analyze_equipment_utilization",
+            cached_util_args if isinstance(cached_util_args, dict) else {},
+        )
+    elif equipment_assets:
+        specs["equipment_utilization"] = ("analyze_equipment_utilization", {})
     previous_ids: dict[str, int | None] = {
         key: cached_run.get("run_id") if isinstance(cached_run := analysis_results.get(key), dict) else None
         for key in specs
@@ -130,19 +166,20 @@ def build_report_data(store: dict[str, Any]) -> dict[str, Any]:
     opportunity_result = runs["opportunities"]["result"]
     opportunities = opportunity_result if isinstance(opportunity_result, list) else []
     decisions = db.latest_decisions(store.get("decision_scope_id", ""))
-
-    approved: list[dict[str, Any]] = []
-    waiting: list[dict[str, str]] = []
-    rejected: list[dict[str, str]] = []
-    for item in opportunities:
-        name = str(item.get("name", ""))
-        status = decisions.get(name, "")
-        if status.casefold() == "approve":
-            approved.append({**item, "status": "Approve"})
-        elif status.casefold() == "reject":
-            rejected.append({"name": name, "status": "Reject"})
-        else:
-            waiting.append({"name": name, "status": "chờ duyệt"})
+    action_plan = _build_action_plan_details(
+        opportunities,
+        decisions,
+        opportunity_result.get("error") if isinstance(opportunity_result, dict) else None,
+    )
+    equipment_inventory = _build_equipment_inventory(
+        equipment_assets,
+        runs.get("equipment_utilization"),
+    )
+    mv_plan = _build_mv_plan(
+        config,
+        runs.get("energy_baseline"),
+        runs.get("retrofit_isolation_mv"),
+    )
 
     tool_runs = [
         {field: run[field] for field in ("run_id", "ts", "tool", "args", "result")}
@@ -208,12 +245,9 @@ def build_report_data(store: dict[str, Any]) -> dict[str, Any]:
             "drivers": runs["enpi"]["args"]["drivers"],
             "error": enpi_result.get("error"),
         },
-        "action_plan": {
-            "approved": approved,
-            "waiting_for_approval": waiting,
-            "rejected": rejected,
-            "error": opportunity_result.get("error") if isinstance(opportunity_result, dict) else None,
-        },
+        "action_plan": action_plan,
+        "equipment_inventory": equipment_inventory,
+        "mv_plan": mv_plan,
         "assumptions_and_limitations": assumptions,
         "run_ids": [run["run_id"] for run in tool_runs],
         "tool_runs": tool_runs,
@@ -226,7 +260,7 @@ def build_report_data(store: dict[str, Any]) -> dict[str, Any]:
             "args": baseline_run["args"],
             "result": baseline_run["result"],
         }
-    for optional_tool in ("energy_balance", "tariff_power_quality"):
+    for optional_tool in ("energy_balance", "tariff_power_quality", "retrofit_isolation_mv"):
         if optional_run := runs.get(optional_tool):
             report_data[optional_tool] = {
                 "run_id": optional_run["run_id"],
@@ -729,10 +763,10 @@ def _report_sections(
             )
         )
 
-    action_plan = report_data["action_plan"]
+    action_plan_ctx = _resolved_action_plan_context(report_data)
     action_blocks: list[_ReportBlock] = []
-    if action_plan.get("error"):
-        action_blocks.append(action_plan["error"])
+    if action_plan_ctx.get("error"):
+        action_blocks.append(action_plan_ctx["error"])
     else:
         approved_rows = [
             [
@@ -743,7 +777,7 @@ def _report_sections(
                 _format_number(item.get("roi_pct")),
                 _format_number(item.get("payback_months")),
             ]
-            for item in action_plan.get("approved", [])
+            for item in action_plan_ctx.get("approved", [])
         ]
         action_blocks.extend(
             [
@@ -754,13 +788,104 @@ def _report_sections(
                 ),
             ]
         )
+        for tier in action_plan_ctx.get("tiers", []):
+            if tier["items"]:
+                action_blocks.append(f"{tier['label']} ({tier['description']})")
+                action_blocks.append(
+                    _Table(
+                        ["Cơ hội", "Kiểm định", "CAPEX (VNĐ)", "kWh/năm", "VNĐ/năm", "Hoàn vốn (năm)", "Trạng thái", "Cảnh báo"],
+                        [
+                            [
+                                item["name"],
+                                item["sanity_status"],
+                                item["capex_vnd"],
+                                item["saved_kwh"],
+                                item["saved_vnd"],
+                                item["payback_years"],
+                                item["status"],
+                                item["warning_note"] or "—",
+                            ]
+                            for item in tier["items"]
+                        ],
+                    )
+                )
+        if action_plan_ctx.get("excluded_blocked"):
+            action_blocks.append("Giải pháp đã loại trừ theo kiểm định kỹ thuật:")
+            action_blocks.append(
+                _Table(
+                    ["Giải pháp bị loại trừ", "Mã quy tắc", "Lý do loại trừ"],
+                    [
+                        [item["name"], item["rule_ids_text"], item["reasons_text"]]
+                        for item in action_plan_ctx["excluded_blocked"]
+                    ],
+                )
+            )
         review_rows = [
             [item["name"], status]
             for key, status in (("waiting_for_approval", "Chờ duyệt"), ("rejected", "Đã từ chối"))
-            for item in action_plan.get(key, [])
+            for item in action_plan_ctx.get(key, [])
         ]
         if review_rows:
             action_blocks.append(_Table(["Cơ hội", "Trạng thái"], review_rows))
+
+    equipment_ctx = _resolved_equipment_context(report_data)
+    equipment_blocks: list[_ReportBlock] = []
+    if equipment_ctx["available"]:
+        equipment_blocks.append(
+            f"Số thiết bị: {equipment_ctx['asset_count']} · Tổng công suất lắp đặt: "
+            f"{equipment_ctx['total_installed_kw']} kW · Hệ số tải tổng thể: "
+            f"{equipment_ctx['overall_load_factor_pct']}% · Động cơ chưa có VFD: "
+            f"{equipment_ctx['motors_without_vfd_count']} ({equipment_ctx['motors_without_vfd_kw']} kW)."
+        )
+        equipment_blocks.append(
+            _Table(
+                ["Mã TB", "Tên thiết bị", "Nhóm", "Công suất (kW)", "VFD", "Giờ vận hành/năm", "Ghi chú"],
+                [
+                    [
+                        row["asset_code"], row["name"], row["category"], row["rated_power_kw"],
+                        row["has_vfd"], row["operating_hours_yr"], row["notes"],
+                    ]
+                    for row in equipment_ctx["rows"]
+                ],
+            )
+        )
+        equipment_blocks.extend(equipment_ctx["warnings"])
+        if equipment_ctx["status_note"]:
+            equipment_blocks.append(equipment_ctx["status_note"])
+    else:
+        equipment_blocks.append(equipment_ctx["status_note"])
+
+    mv_ctx = _resolved_mv_context(report_data)
+    mv_blocks: list[_ReportBlock] = [
+        _Table(
+            ["Thông số M&V (ISO 50015)", "Giá trị"],
+            [
+                ["Tùy chọn IPMVP", mv_ctx["ipmvp_label"]],
+                ["Ranh giới đo kiểm", mv_ctx["measurement_boundary"]],
+                ["Phương trình đường cơ sở", mv_ctx["baseline_equation"]],
+                ["Biến dẫn động", mv_ctx["drivers_text"]],
+                ["CV(RMSE) (%)", mv_ctx["cvrmse_pct"]],
+                ["NMBE (%)", mv_ctx["nmbe_pct"]],
+                ["FSU_model (%)", mv_ctx["fsu_model_pct"]],
+                ["FSU_meter (%)", mv_ctx["fsu_meter_pct"]],
+                ["FSU_total (%)", mv_ctx["fsu_total_pct"]],
+                ["Cấp chính xác đồng hồ (%)", mv_ctx["meter_accuracy_pct"]],
+                ["Tổng điều chỉnh phi thường lệ NRA (kWh)", mv_ctx["nra_total_kwh"]],
+            ],
+        )
+    ]
+    if mv_ctx["nra_rows"]:
+        mv_blocks.append(
+            _Table(
+                ["Từ ngày", "Đến ngày", "kWh/ngày", "Số ngày", "Lý do NRA"],
+                [
+                    [r["start_date"], r["end_date"], r["delta_kwh_per_day"], r["applied_days"], r["reason"]]
+                    for r in mv_ctx["nra_rows"]
+                ],
+            )
+        )
+    if mv_ctx["status_note"]:
+        mv_blocks.append(mv_ctx["status_note"])
 
     run_rows = [
         [str(run["run_id"]), run["tool"], run.get("ts", "—")]
@@ -771,9 +896,11 @@ def _report_sections(
     sections: list[tuple[str, list[_ReportBlock]]] = [
         ("Phạm vi phân tích", [_Table(["Thông tin", "Giá trị"], scope_rows)]),
         ("Tóm tắt điều hành", summary_blocks),
+        ("Hiện trạng Danh mục Thiết bị Chính (ISO 50002)", equipment_blocks),
         ("Phân tích SEU", seu_blocks),
         ("Chỉ số hiệu suất năng lượng (EnPI)", enpi_blocks),
         ("Kế hoạch hành động", action_blocks),
+        ("Phụ lục Kế hoạch M&V (ISO 50015)", mv_blocks),
         ("Giả định và hạn chế", [report_data["assumptions_and_limitations"]]),
         ("Run IDs", [_Table(["run_id", "Công cụ", "Thời điểm (UTC)"], run_rows)]),
     ]
@@ -848,7 +975,505 @@ def _report_kpis(report_data: dict[str, Any]) -> list[dict[str, str]]:
     ]
 
 
-def _report_opportunities(report_data: dict[str, Any]) -> list[dict[str, str]]:
+_IPMVP_LABELS = {
+    "option_a": "Option A — Đo thông số chính (Key Parameter Measurement)",
+    "option_b": "Option B — Đo đếm cô lập thiết bị (Retrofit Isolation: All Parameters)",
+    "option_c": "Option C — Toàn cơ sở (Whole Facility)",
+}
+
+_TIER_DEFINITIONS: tuple[tuple[str, str, str], ...] = (
+    ("tier_1_no_cost", "Nhóm 1: Không tốn chi phí / Vận hành", "CAPEX = 0 VNĐ"),
+    ("tier_2_low_cost", "Nhóm 2: Chi phí thấp", "CAPEX > 0 VNĐ và thời gian hoàn vốn < 1,5 năm"),
+    ("tier_3_medium_long_term", "Nhóm 3: Đầu tư trung & dài hạn", "Thời gian hoàn vốn >= 1,5 năm"),
+)
+
+
+def _optional_float(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _format_baseline_equation(model: dict[str, Any]) -> str:
+    coefficients = model.get("coefficients")
+    if not isinstance(coefficients, dict) or not coefficients:
+        return "Chưa xác định phương trình hồi quy."
+    intercept = _optional_float(coefficients.get("intercept"))
+    terms: list[str] = []
+    if intercept is not None:
+        terms.append(f"{intercept:,.2f}")
+    for key, raw_coef in coefficients.items():
+        if key == "intercept":
+            continue
+        coef = _optional_float(raw_coef)
+        if coef is None:
+            continue
+        label = "Nhiệt độ ngoài trời" if key == "temp_c" else BASELINE_DRIVER_LABELS.get(key, key)
+        sign = "+" if coef >= 0 else "-"
+        terms.append(f"{sign} {abs(coef):,.4f} × {label}")
+    equation = f"E_cơ_sở = {' '.join(terms)}" if terms else "Chưa xác định phương trình hồi quy."
+    method = model.get("method")
+    balance = model.get("balance_temp_c")
+    extras: list[str] = []
+    if method:
+        extras.append(f"mô hình {method}")
+    if isinstance(balance, dict) and balance:
+        extras.append(f"nhiệt độ cân bằng {balance}")
+    elif isinstance(balance, (int, float)) and not isinstance(balance, bool):
+        extras.append(f"nhiệt độ cân bằng {balance:g}°C")
+    return f"{equation} ({', '.join(extras)})" if extras else equation
+
+
+def _build_equipment_inventory(
+    equipment_assets: list[dict[str, Any]],
+    util_run: dict[str, Any] | None,
+) -> dict[str, Any]:
+    util_result = util_run.get("result", {}) if isinstance(util_run, dict) else {}
+    has_util_ok = isinstance(util_result, dict) and util_result.get("status") == "ok"
+    total_installed = sum(float(item.get("rated_power_kw") or 0.0) for item in equipment_assets)
+    assets = [
+        {
+            "asset_code": str(item.get("asset_code", "—")),
+            "name": str(item.get("name", "—")),
+            "category": str(item.get("category", "other")),
+            "category_label": CATEGORY_LABELS_VI.get(
+                str(item.get("category", "other")), str(item.get("category", "other"))
+            ),
+            "rated_power_kw": _optional_float(item.get("rated_power_kw")),
+            "rated_capacity": _optional_float(item.get("rated_capacity")),
+            "capacity_unit": item.get("capacity_unit"),
+            "has_vfd": bool(item.get("has_vfd")),
+            "efficiency_rated": _optional_float(item.get("efficiency_rated")),
+            "operating_hours_yr": _optional_float(item.get("operating_hours_yr")),
+            "install_year": item.get("install_year"),
+            "notes": item.get("notes"),
+        }
+        for item in equipment_assets
+    ]
+    status_note: str | None = None
+    if not assets:
+        status_note = (
+            "Dự án chưa nhập Danh mục Thiết bị Chính (equipment_assets). "
+            "Mở trang Thiết bị để nạp dữ liệu mẫu hoặc nhập khảo sát hiện trường theo ISO 50002."
+        )
+    elif isinstance(util_result, dict) and util_result.get("error"):
+        status_note = f"Chưa tính được đối chiếu phụ tải: {util_result['error']}"
+    return {
+        "available": bool(assets),
+        "run_id": util_run.get("run_id") if isinstance(util_run, dict) else None,
+        "asset_count": len(assets),
+        "total_installed_kw": total_installed,
+        "assets": assets,
+        "utilization": util_result if has_util_ok else None,
+        "status_note": status_note,
+    }
+
+
+def _build_mv_plan(
+    config: dict[str, Any],
+    baseline_run: dict[str, Any] | None,
+    retrofit_run: dict[str, Any] | None,
+) -> dict[str, Any]:
+    baseline_result = baseline_run.get("result", {}) if isinstance(baseline_run, dict) else {}
+    baseline_args = baseline_run.get("args", {}) if isinstance(baseline_run, dict) else {}
+    retrofit_result = retrofit_run.get("result", {}) if isinstance(retrofit_run, dict) else {}
+    has_baseline = isinstance(baseline_result, dict) and "model" in baseline_result and "error" not in baseline_result
+    has_retrofit = isinstance(retrofit_result, dict) and "uncertainty" in retrofit_result and "error" not in retrofit_result
+
+    configured_option = str(config.get("mv_option") or "option_c").strip().lower()
+    if has_retrofit and (configured_option in ("option_a", "option_b") or not has_baseline):
+        active_option = str(retrofit_result.get("ipmvp_option") or configured_option)
+    else:
+        active_option = configured_option if configured_option in _IPMVP_LABELS else "option_c"
+
+    meter_accuracy_pct = _optional_float(config.get("meter_accuracy_pct"))
+    if meter_accuracy_pct is None:
+        meter_accuracy_pct = 1.0
+
+    if active_option in ("option_a", "option_b") and has_retrofit:
+        unc = retrofit_result.get("uncertainty", {})
+        meter_accuracy_pct = _optional_float(unc.get("meter_accuracy_pct")) or meter_accuracy_pct
+        if active_option == "option_a":
+            equip = retrofit_result.get("equipment_name") or "Thiết bị đo thông số chính"
+            hours = retrofit_result.get("stipulated_hours_yr")
+            boundary = f"Cô lập thiết bị: {equip} · Giờ vận hành cố định: {_format_number(hours, 0)} giờ/năm"
+            equation = (
+                f"Tiết kiệm = ({_format_number(retrofit_result.get('baseline_power_kw'))} - "
+                f"{_format_number(retrofit_result.get('post_power_kw'))}) kW × {_format_number(hours, 0)} giờ/năm"
+            )
+        else:
+            b_period = retrofit_result.get("baseline", {})
+            r_period = retrofit_result.get("reporting", {})
+            boundary = (
+                f"Công tơ nhánh: {retrofit_result.get('energy_col', '—')} · "
+                f"Cơ sở {b_period.get('start_date', '—')} → {b_period.get('end_date', '—')} · "
+                f"Báo cáo {r_period.get('start_date', '—')} → {r_period.get('end_date', '—')}"
+            )
+            equation = "Đo đếm trực tiếp trước/sau cải tạo quy đổi tương đương thời lượng (IPMVP Option B)."
+        return {
+            "ipmvp_option": active_option,
+            "ipmvp_label": _IPMVP_LABELS.get(active_option, active_option.upper()),
+            "has_mv_results": True,
+            "run_id": retrofit_run.get("run_id") if isinstance(retrofit_run, dict) else None,
+            "measurement_boundary": boundary,
+            "baseline_equation": equation,
+            "drivers": [],
+            "meter_accuracy_pct": meter_accuracy_pct,
+            "validation_metrics": {
+                "cvrmse_pct": None,
+                "nmbe_pct": None,
+                "r2": None,
+                "adjusted_r2": None,
+                "ashrae_passed": None,
+                "fsu_model_pct": _optional_float(unc.get("fsu_sample_pct")),
+                "fsu_meter_pct": _optional_float(unc.get("fsu_meter_pct")),
+                "fsu_total_pct": _optional_float(unc.get("fsu_total_pct")),
+                "confidence_level_pct": (_optional_float(unc.get("confidence_level")) or 0.90) * 100.0,
+                "statistically_significant_savings": None,
+            },
+            "nra_total_kwh": 0.0,
+            "non_routine_adjustments": [],
+            "status_note": None,
+        }
+
+    if has_baseline:
+        model = baseline_result.get("model", {})
+        check = baseline_result.get("ashrae14_check") or {}
+        unc = baseline_result.get("uncertainty") or {}
+        meter_accuracy_pct = _optional_float(unc.get("meter_accuracy_pct")) or meter_accuracy_pct
+        b_period = baseline_result.get("baseline", {})
+        r_period = baseline_result.get("reporting", {})
+        meters = ", ".join(baseline_result.get("meter_columns") or [str(baseline_args.get("energy_col", "kwh_total"))])
+        granularity = baseline_args.get("granularity") or check.get("granularity") or "daily"
+        boundary = (
+            f"Công tơ: {meters} ({granularity}) · "
+            f"Kỳ cơ sở: {b_period.get('start_date', '—')} → {b_period.get('end_date', '—')} · "
+            f"Kỳ báo cáo: {r_period.get('start_date', '—')} → {r_period.get('end_date', '—')}"
+        )
+        drivers = [
+            "Nhiệt độ ngoài trời" if d == "temp_c" else BASELINE_DRIVER_LABELS.get(d, d)
+            for d in model.get("drivers", baseline_args.get("drivers", []))
+        ]
+        fsu_model = _optional_float(unc.get("fsu_model_pct"))
+        if fsu_model is None:
+            fsu_model = _optional_float(unc.get("fsu_90_pct"))
+        fsu_total = _optional_float(unc.get("fsu_total_pct"))
+        if fsu_total is None:
+            fsu_total = _optional_float(unc.get("fsu_total_90_pct"))
+        return {
+            "ipmvp_option": "option_c",
+            "ipmvp_label": _IPMVP_LABELS["option_c"],
+            "has_mv_results": True,
+            "run_id": baseline_run.get("run_id") if isinstance(baseline_run, dict) else None,
+            "measurement_boundary": boundary,
+            "baseline_equation": _format_baseline_equation(model),
+            "drivers": drivers,
+            "meter_accuracy_pct": meter_accuracy_pct,
+            "validation_metrics": {
+                "cvrmse_pct": _optional_float(check.get("cvrmse_pct") if check else model.get("cvrmse_pct")),
+                "nmbe_pct": _optional_float(check.get("nmbe_pct") if check else model.get("nmbe_pct")),
+                "r2": _optional_float(model.get("r2")),
+                "adjusted_r2": _optional_float(model.get("adjusted_r2")),
+                "ashrae_passed": check.get("passed") if check else None,
+                "fsu_model_pct": fsu_model,
+                "fsu_meter_pct": _optional_float(unc.get("fsu_meter_pct")),
+                "fsu_total_pct": fsu_total,
+                "confidence_level_pct": (_optional_float(unc.get("confidence_level")) or 0.90) * 100.0,
+                "statistically_significant_savings": baseline_result.get("statistically_significant_savings"),
+            },
+            "nra_total_kwh": _optional_float(baseline_result.get("nra_total_kwh")),
+            "non_routine_adjustments": list(baseline_result.get("non_routine_adjustments") or []),
+            "status_note": None,
+        }
+
+    return {
+        "ipmvp_option": active_option,
+        "ipmvp_label": _IPMVP_LABELS.get(active_option, active_option.upper()),
+        "has_mv_results": False,
+        "run_id": None,
+        "measurement_boundary": "Chưa chạy phân tích đường cơ sở / M&V cho kỳ báo cáo.",
+        "baseline_equation": "Chưa có phương trình đường cơ sở.",
+        "drivers": [],
+        "meter_accuracy_pct": meter_accuracy_pct,
+        "validation_metrics": {
+            "cvrmse_pct": None,
+            "nmbe_pct": None,
+            "r2": None,
+            "adjusted_r2": None,
+            "ashrae_passed": None,
+            "fsu_model_pct": None,
+            "fsu_meter_pct": None,
+            "fsu_total_pct": None,
+            "confidence_level_pct": 90.0,
+            "statistically_significant_savings": None,
+        },
+        "nra_total_kwh": None,
+        "non_routine_adjustments": [],
+        "status_note": (
+            "Chưa có kết quả M&V (Option A/B/C) trong phiên hiện tại. "
+            "Hãy chạy Đường cơ sở năng lượng (Option C) hoặc Đo kiểm cô lập (Option A/B) trước khi xuất phụ lục đầy đủ."
+        ),
+    }
+
+
+def _classify_ecm_tier(capex_vnd: float | None, payback_years: float | None) -> tuple[str, str]:
+    capex = 0.0 if capex_vnd is None else capex_vnd
+    if capex == 0.0:
+        return _TIER_DEFINITIONS[0][0], _TIER_DEFINITIONS[0][1]
+    if payback_years is not None and payback_years < 1.5:
+        return _TIER_DEFINITIONS[1][0], _TIER_DEFINITIONS[1][1]
+    return _TIER_DEFINITIONS[2][0], _TIER_DEFINITIONS[2][1]
+
+
+def _build_action_plan_details(
+    opportunities: list[dict[str, Any]],
+    decisions: dict[str, str],
+    error: str | None,
+) -> dict[str, Any]:
+    approved: list[dict[str, Any]] = []
+    waiting: list[dict[str, str]] = []
+    rejected: list[dict[str, str]] = []
+    recommended: list[dict[str, Any]] = []
+    excluded_blocked: list[dict[str, Any]] = []
+    tier_buckets: dict[str, list[dict[str, Any]]] = {key: [] for key, _, _ in _TIER_DEFINITIONS}
+
+    for item in opportunities:
+        name = str(item.get("name", ""))
+        sanity_status = str(item.get("sanity_status", "PASS")).upper()
+        flags = [f for f in (item.get("sanity_flags") or ()) if isinstance(f, dict)]
+        if sanity_status == "BLOCKED":
+            excluded_blocked.append(
+                {
+                    "name": name,
+                    "rule_ids": [str(f.get("rule_id", "SANITY")) for f in flags],
+                    "reasons": [str(f.get("message", "Không đạt kiểm định kỹ thuật.")) for f in flags],
+                    "capex_vnd": _optional_float(item.get("capex_vnd")),
+                    "saved_kwh": _optional_float(item.get("saved_kwh")),
+                    "saved_vnd": _optional_float(item.get("saved_vnd")),
+                }
+            )
+            continue
+
+        decision = decisions.get(name, "")
+        if decision.casefold() == "approve":
+            approved.append({**item, "status": "Approve"})
+            decision_label = "Đã duyệt"
+        elif decision.casefold() == "reject":
+            rejected.append({"name": name, "status": "Reject"})
+            decision_label = "Đã từ chối"
+        else:
+            waiting.append({"name": name, "status": "chờ duyệt"})
+            decision_label = "Chờ duyệt"
+
+        capex_vnd = _optional_float(item.get("capex_vnd"))
+        payback_months = _optional_float(item.get("payback_months"))
+        payback_years = (
+            payback_months / 12.0
+            if payback_months is not None
+            else _optional_float(item.get("simple_payback_years"))
+        )
+        tier_key, tier_label = _classify_ecm_tier(capex_vnd, payback_years)
+        warning_messages = [
+            f"[{f.get('rule_id', 'SANITY')}] {f.get('message', '')}".strip()
+            for f in flags
+            if str(f.get("status", "")).upper() == "WARNING"
+        ]
+        enriched = {
+            **item,
+            "sanity_status": sanity_status,
+            "sanity_warnings": warning_messages,
+            "payback_years": payback_years,
+            "tier_key": tier_key,
+            "tier_label": tier_label,
+            "decision_status": decision_label,
+        }
+        recommended.append(enriched)
+        tier_buckets[tier_key].append(enriched)
+
+    portfolio_summary = summarize_opportunity_portfolio(opportunities) if opportunities else {
+        "recommended_saved_kwh": 0.0,
+        "recommended_saved_vnd": 0.0,
+        "recommended_npv_vnd": None,
+        "pass_count": 0,
+        "warning_count": 0,
+        "blocked_count": 0,
+        "excluded_blocked_names": [],
+        "portfolio_sanity_flags": [],
+        "portfolio_sanity_status": "PASS",
+    }
+    tiers = [
+        {
+            "key": key,
+            "label": label,
+            "description": desc,
+            "items": tier_buckets[key],
+        }
+        for key, label, desc in _TIER_DEFINITIONS
+    ]
+    return {
+        "approved": approved,
+        "waiting_for_approval": waiting,
+        "rejected": rejected,
+        "recommended": recommended,
+        "tiers": tiers,
+        "excluded_blocked": excluded_blocked,
+        "portfolio_sanity_flags": portfolio_summary.get("portfolio_sanity_flags", []),
+        "summary": portfolio_summary,
+        "error": error,
+    }
+
+
+def _resolved_equipment_context(report_data: dict[str, Any]) -> dict[str, Any]:
+    inv = report_data.get("equipment_inventory")
+    if not isinstance(inv, dict):
+        return {
+            "available": False,
+            "run_id": "—",
+            "asset_count": "0",
+            "total_installed_kw": "0.00",
+            "overall_load_factor_pct": "—",
+            "peak_demand_ratio_pct": "—",
+            "motors_without_vfd_count": "0",
+            "motors_without_vfd_kw": "0.00",
+            "underloaded": False,
+            "overloaded_risk": False,
+            "warnings": [],
+            "status_note": (
+                "Dự án chưa nhập Danh mục Thiết bị Chính (equipment_assets). "
+                "Mở trang Thiết bị để nạp hoặc nhập dữ liệu thiết bị theo ISO 50002."
+            ),
+            "rows": [],
+        }
+    raw_util = inv.get("utilization")
+    util: dict[str, Any] = raw_util if isinstance(raw_util, dict) else {}
+    raw_flags = util.get("flags")
+    flags: dict[str, Any] = raw_flags if isinstance(raw_flags, dict) else {}
+    rows = [
+        {
+            "asset_code": _document_text(str(item.get("asset_code", "—"))),
+            "name": _document_text(str(item.get("name", "—"))),
+            "category": _document_text(str(item.get("category_label") or item.get("category", "—"))),
+            "rated_power_kw": _format_number(item.get("rated_power_kw"), 1),
+            "rated_capacity": (
+                f"{_format_number(item.get('rated_capacity'), 1)} {item.get('capacity_unit') or ''}".strip()
+                if item.get("rated_capacity") is not None
+                else "—"
+            ),
+            "has_vfd": "Có" if item.get("has_vfd") else "Không",
+            "operating_hours_yr": _format_number(item.get("operating_hours_yr"), 0),
+            "notes": _document_text(str(item.get("notes") or "—")),
+        }
+        for item in inv.get("assets", [])
+    ]
+    return {
+        "available": bool(inv.get("available")),
+        "run_id": str(inv["run_id"]) if inv.get("run_id") is not None else "—",
+        "asset_count": _format_number(inv.get("asset_count", len(rows)), 0),
+        "total_installed_kw": _format_number(inv.get("total_installed_kw"), 1),
+        "overall_load_factor_pct": _format_number(util.get("overall_load_factor_pct")),
+        "peak_demand_ratio_pct": _format_number(util.get("peak_demand_ratio_pct")),
+        "motors_without_vfd_count": str(util.get("motors_without_vfd_count", 0)),
+        "motors_without_vfd_kw": _format_number(util.get("motors_without_vfd_kw"), 1),
+        "underloaded": bool(flags.get("underloaded")),
+        "overloaded_risk": bool(flags.get("overloaded_risk")),
+        "warnings": [_document_text(str(w)) for w in (util.get("warnings") or [])],
+        "status_note": _document_text(str(inv.get("status_note"))) if inv.get("status_note") else "",
+        "rows": rows,
+    }
+
+
+def _resolved_mv_context(report_data: dict[str, Any]) -> dict[str, Any]:
+    raw_mv = report_data.get("mv_plan")
+    if not isinstance(raw_mv, dict) or (
+        not raw_mv.get("has_mv_results")
+        and (report_data.get("energy_baseline") or report_data.get("retrofit_isolation_mv"))
+    ):
+        raw_mv = _build_mv_plan(
+            {},
+            report_data.get("energy_baseline"),
+            report_data.get("retrofit_isolation_mv"),
+        )
+    metrics = raw_mv.get("validation_metrics") or {}
+    ashrae_passed = metrics.get("ashrae_passed")
+    if ashrae_passed is True:
+        ashrae_status = "Đạt chuẩn ASHRAE 14 / dự án"
+    elif ashrae_passed is False:
+        ashrae_status = "Không đạt ngưỡng kiểm định"
+    else:
+        ashrae_status = "—"
+    sig = metrics.get("statistically_significant_savings")
+    sig_text = "Có ý nghĩa thống kê" if sig is True else ("Chưa đạt ý nghĩa thống kê" if sig is False else "—")
+    nra_rows = [
+        {
+            "start_date": str(entry.get("start_date", "—")),
+            "end_date": str(entry.get("end_date", "—")),
+            "delta_kwh_per_day": _format_number(entry.get("delta_kwh_per_day")),
+            "applied_days": str(entry.get("applied_days", 0)),
+            "reason": _document_text(str(entry.get("reason", "—"))),
+        }
+        for entry in (raw_mv.get("non_routine_adjustments") or [])
+    ]
+    return {
+        "ipmvp_option": str(raw_mv.get("ipmvp_option", "option_c")),
+        "ipmvp_label": _document_text(str(raw_mv.get("ipmvp_label", _IPMVP_LABELS["option_c"]))),
+        "has_mv_results": bool(raw_mv.get("has_mv_results")),
+        "run_id": str(raw_mv["run_id"]) if raw_mv.get("run_id") is not None else "—",
+        "measurement_boundary": _document_text(str(raw_mv.get("measurement_boundary", "—"))),
+        "baseline_equation": _document_text(str(raw_mv.get("baseline_equation", "—"))),
+        "drivers_text": ", ".join(map(_document_text, raw_mv.get("drivers") or [])) or "—",
+        "meter_accuracy_pct": _format_number(raw_mv.get("meter_accuracy_pct")),
+        "cvrmse_pct": _format_number(metrics.get("cvrmse_pct")),
+        "nmbe_pct": _format_number(metrics.get("nmbe_pct")),
+        "r2": _format_number(metrics.get("r2"), 4),
+        "adjusted_r2": _format_number(metrics.get("adjusted_r2"), 4),
+        "ashrae_status": ashrae_status,
+        "fsu_model_pct": _format_number(metrics.get("fsu_model_pct")),
+        "fsu_meter_pct": _format_number(metrics.get("fsu_meter_pct")),
+        "fsu_total_pct": _format_number(metrics.get("fsu_total_pct")),
+        "confidence_level_pct": _format_number(metrics.get("confidence_level_pct"), 0),
+        "significant_savings": sig_text,
+        "nra_total_kwh": _format_number(raw_mv.get("nra_total_kwh")),
+        "nra_rows": nra_rows,
+        "status_note": _document_text(str(raw_mv.get("status_note"))) if raw_mv.get("status_note") else "",
+    }
+
+
+def _format_ecm_row(item: dict[str, Any], status_text: str) -> dict[str, str]:
+    capex_val = _optional_float(item.get("capex_vnd"))
+    payback_years = _optional_float(item.get("payback_years"))
+    if payback_years is None:
+        pb_months = _optional_float(item.get("payback_months"))
+        payback_years = pb_months / 12.0 if pb_months is not None else _optional_float(item.get("simple_payback_years"))
+    tier_key = str(item.get("tier_key") or "")
+    tier_label = str(item.get("tier_label") or "")
+    if not tier_label:
+        tier_key, tier_label = _classify_ecm_tier(capex_val, payback_years)
+    flags = [f for f in (item.get("sanity_flags") or ()) if isinstance(f, dict)]
+    warnings = list(item.get("sanity_warnings") or [])
+    if not warnings:
+        warnings = [
+            f"[{f.get('rule_id', 'SANITY')}] {f.get('message', '')}".strip()
+            for f in flags
+            if str(f.get("status", "")).upper() == "WARNING"
+        ]
+    return {
+        "name": _document_text(str(item.get("name", "—"))),
+        "method": _document_text(str(item.get("estimation_method", item.get("method", "—")))),
+        "sanity_status": str(item.get("sanity_status", "PASS")).upper(),
+        "warning_note": _document_text(" · ".join(warnings)) if warnings else "",
+        "tier_key": tier_key,
+        "tier_label": _document_text(tier_label),
+        "capex_vnd": _format_number(capex_val, 0),
+        "saved_kwh": _format_number(item.get("saved_kwh")),
+        "saved_vnd": _format_number(item.get("saved_vnd"), 0),
+        "co2_tonnes": _format_number(item.get("co2_tonnes")),
+        "payback_years": _format_number(payback_years, 2),
+        "status": status_text,
+        "assumption": _document_text(str(item.get("assumption", ""))),
+    }
+
+
+def _resolved_action_plan_context(report_data: dict[str, Any]) -> dict[str, Any]:
     plan = report_data.get("action_plan", {})
     status_by_name = {
         str(item.get("name")): "Đã duyệt"
@@ -856,7 +1481,8 @@ def _report_opportunities(report_data: dict[str, Any]) -> list[dict[str, str]]:
     }
     status_by_name.update({str(item.get("name")): "Chờ duyệt" for item in plan.get("waiting_for_approval", [])})
     status_by_name.update({str(item.get("name")): "Đã từ chối" for item in plan.get("rejected", [])})
-    source = next(
+
+    raw_source: list[dict[str, Any]] = next(
         (
             run.get("result")
             for run in report_data.get("tool_runs", [])
@@ -864,20 +1490,104 @@ def _report_opportunities(report_data: dict[str, Any]) -> list[dict[str, str]]:
         ),
         [],
     )
-    rows = []
-    for item in source:
-        rows.append(
+    if plan.get("recommended") is not None or plan.get("excluded_blocked") is not None:
+        recommended = [
+            _format_ecm_row(item, status_by_name.get(str(item.get("name")), "Chờ duyệt"))
+            for item in plan.get("recommended", [])
+        ]
+        tiers = [
+            {
+                "key": tier["key"],
+                "label": _document_text(str(tier["label"])),
+                "description": _document_text(str(tier["description"])),
+                "items": [
+                    _format_ecm_row(item, status_by_name.get(str(item.get("name")), "Chờ duyệt"))
+                    for item in tier.get("items", [])
+                ],
+            }
+            for tier in plan.get("tiers", [])
+        ]
+        excluded_blocked = [
             {
                 "name": _document_text(str(item.get("name", "—"))),
-                "saved_kwh": _format_number(item.get("saved_kwh")),
-                "saved_vnd": _format_number(item.get("saved_vnd"), 0),
-                "co2_tonnes": _format_number(item.get("co2_tonnes")),
-                "method": _document_text(str(item.get("estimation_method", item.get("method", "—")))),
-                "status": status_by_name.get(str(item.get("name")), "Chờ duyệt"),
-                "assumption": _document_text(str(item.get("assumption", ""))),
+                "rule_ids_text": ", ".join(item.get("rule_ids") or ()) or "SANITY",
+                "reasons_text": _document_text(" ".join(item.get("reasons") or ())) or "Bị loại trừ theo kiểm định kỹ thuật.",
             }
+            for item in plan.get("excluded_blocked", [])
+        ]
+        portfolio_flags = [
+            {
+                "rule_id": str(f.get("rule_id", "PORTFOLIO")),
+                "message": _document_text(str(f.get("message", ""))),
+            }
+            for f in (plan.get("portfolio_sanity_flags") or ())
+            if isinstance(f, dict)
+        ]
+        summary = plan.get("summary") or {}
+    else:
+        rebuilt = _build_action_plan_details(
+            list(raw_source),
+            {
+                name: ("Approve" if st == "Đã duyệt" else "Reject" if st == "Đã từ chối" else "")
+                for name, st in status_by_name.items()
+            },
+            plan.get("error"),
         )
-    return rows
+        recommended = [
+            _format_ecm_row(item, status_by_name.get(str(item.get("name")), "Chờ duyệt"))
+            for item in rebuilt["recommended"]
+        ]
+        tiers = [
+            {
+                "key": tier["key"],
+                "label": _document_text(str(tier["label"])),
+                "description": _document_text(str(tier["description"])),
+                "items": [
+                    _format_ecm_row(item, status_by_name.get(str(item.get("name")), "Chờ duyệt"))
+                    for item in tier["items"]
+                ],
+            }
+            for tier in rebuilt["tiers"]
+        ]
+        excluded_blocked = [
+            {
+                "name": _document_text(str(item.get("name", "—"))),
+                "rule_ids_text": ", ".join(item.get("rule_ids") or ()) or "SANITY",
+                "reasons_text": _document_text(" ".join(item.get("reasons") or ())) or "Bị loại trừ theo kiểm định kỹ thuật.",
+            }
+            for item in rebuilt["excluded_blocked"]
+        ]
+        portfolio_flags = [
+            {
+                "rule_id": str(f.get("rule_id", "PORTFOLIO")),
+                "message": _document_text(str(f.get("message", ""))),
+            }
+            for f in rebuilt["portfolio_sanity_flags"]
+            if isinstance(f, dict)
+        ]
+        summary = rebuilt["summary"]
+
+    return {
+        "approved": plan.get("approved", []),
+        "waiting_for_approval": plan.get("waiting_for_approval", []),
+        "rejected": plan.get("rejected", []),
+        "error": plan.get("error"),
+        "recommended": recommended,
+        "tiers": tiers,
+        "excluded_blocked": excluded_blocked,
+        "portfolio_sanity_flags": portfolio_flags,
+        "summary": {
+            "pass_count": str(summary.get("pass_count", 0)),
+            "warning_count": str(summary.get("warning_count", 0)),
+            "blocked_count": str(summary.get("blocked_count", 0)),
+            "recommended_saved_kwh": _format_number(summary.get("recommended_saved_kwh")),
+            "recommended_saved_vnd": _format_number(summary.get("recommended_saved_vnd"), 0),
+        },
+    }
+
+
+def _report_opportunities(report_data: dict[str, Any]) -> list[dict[str, str]]:
+    return _resolved_action_plan_context(report_data)["recommended"]
 
 
 def _report_seu_rows(report_data: dict[str, Any]) -> list[dict[str, str]]:
@@ -895,14 +1605,15 @@ def _report_seu_rows(report_data: dict[str, Any]) -> list[dict[str, str]]:
 
 def _detail_sections(report_data: dict[str, Any], interpretation: str) -> list[dict[str, Any]]:
     omitted = {
-        "Phạm vi phân tích", "Tóm tắt điều hành", "Phân tích SEU", "Kế hoạch hành động",
+        "Phạm vi phân tích", "Tóm tắt điều hành", "Hiện trạng Danh mục Thiết bị Chính (ISO 50002)",
+        "Phân tích SEU", "Kế hoạch hành động", "Phụ lục Kế hoạch M&V (ISO 50015)",
         "Giả định và hạn chế", "Run IDs",
     }
     sections = []
     for heading, blocks in _report_sections(report_data, interpretation):
         if heading in omitted:
             continue
-        paragraphs = []
+        paragraphs: list[str] = []
         for block in blocks:
             if isinstance(block, _Table):
                 paragraphs.extend(
@@ -938,6 +1649,9 @@ def _report_template_context(
     else:
         template = None
 
+    action_ctx = _resolved_action_plan_context(report_data)
+    equipment_ctx = _resolved_equipment_context(report_data)
+    mv_ctx = _resolved_mv_context(report_data)
     context = {
         "title": REPORT_TITLE,
         "project_name": _document_text(str(metadata.get("project_name") or "Dự án")),
@@ -955,7 +1669,14 @@ def _report_template_context(
         "verification_reason": _document_text(str(verification.get("reason") or "")),
         "kpis": _report_kpis(report_data),
         "seu_rows": _report_seu_rows(report_data),
-        "opportunities": _report_opportunities(report_data),
+        "opportunities": action_ctx["recommended"],
+        "opportunity_tiers": action_ctx["tiers"],
+        "excluded_opportunities": action_ctx["excluded_blocked"],
+        "portfolio_sanity_flags": action_ctx["portfolio_sanity_flags"],
+        "action_plan_summary": action_ctx["summary"],
+        "equipment_summary": equipment_ctx,
+        "equipment_rows": equipment_ctx["rows"],
+        "mv_plan": mv_ctx,
         "assumptions": [
             _document_text(str(item)) for item in report_data.get("assumptions_and_limitations", [])
         ],
@@ -1064,7 +1785,13 @@ def _html_sections(report_data: dict[str, Any], interpretation: str) -> list[dic
 
 
 def render_pdf(report_data: dict[str, Any], store: dict[str, Any]) -> bytes:
-    """Render printable HTML and embedded Plotly SVG charts as a PDF."""
+    """Render the printable report as a PDF."""
+    html = render_html(report_data, store)
+    return export_html_to_pdf(html, base_url=str(REPORT_TEMPLATE_DIR))
+
+
+def render_html(report_data: dict[str, Any], store: dict[str, Any]) -> str:
+    """Render the printable HTML report with embedded Plotly SVG charts."""
     figures = _report_plotly_figures(report_data, store)
     charts = {name: _plotly_svg_data_uri(figure) for name, figure in figures.items()}
     interpretation = str(report_data.get("interpretation", FIXED_INTERPRETATION))
@@ -1072,26 +1799,29 @@ def render_pdf(report_data: dict[str, Any], store: dict[str, Any]) -> bytes:
         loader=FileSystemLoader(REPORT_TEMPLATE_DIR),
         autoescape=select_autoescape(("html", "xml")),
     )
+    action_ctx = _resolved_action_plan_context(report_data)
+    equipment_ctx = _resolved_equipment_context(report_data)
+    mv_ctx = _resolved_mv_context(report_data)
     html = environment.get_template(REPORT_HTML_TEMPLATE).render(
         title=REPORT_TITLE,
         metadata=report_data.get("metadata", {}),
         kpis=_report_kpis(report_data),
         seu_rows=_report_seu_rows(report_data),
-        opportunities=_report_opportunities(report_data),
+        opportunities=action_ctx["recommended"],
+        opportunity_tiers=action_ctx["tiers"],
+        excluded_opportunities=action_ctx["excluded_blocked"],
+        portfolio_sanity_flags=action_ctx["portfolio_sanity_flags"],
+        action_plan_summary=action_ctx["summary"],
+        equipment_summary=equipment_ctx,
+        equipment_rows=equipment_ctx["rows"],
+        mv_plan=mv_ctx,
         assumptions=report_data.get("assumptions_and_limitations", []),
         interpretation=interpretation,
         interpretation_verification=report_data.get("interpretation_verification", {}),
         charts=charts,
         sections=_html_sections(report_data, interpretation),
     )
-    try:
-        from weasyprint import HTML
-    except (ImportError, OSError) as exc:
-        raise RuntimeError(
-            "WeasyPrint cần thư viện Pango trên máy. Trên Windows, cài Pango bằng MSYS2 "
-            "đặt WEASYPRINT_DLL_DIRECTORIES trỏ tới thư mục ucrt64\\bin rồi khởi động lại ứng dụng."
-        ) from exc
-    return HTML(string=html, base_url=str(REPORT_TEMPLATE_DIR)).write_pdf()
+    return html
 
 
 def render_report_json(report_data: dict[str, Any]) -> str:

@@ -1,0 +1,7 @@
+asset_code,name,category,rated_power_kw,rated_capacity,capacity_unit,has_vfd,efficiency_rated,operating_hours_yr,install_year,notes
+CH-01,Chiller biến tần trung tâm tòa nhà,chiller,120.0,200.0,RT,True,0.91,3200,2022,Chiller giải nhiệt nước phục vụ khối văn phòng (nameplate đầy đủ)
+MTR-01,Bơm nước lạnh sơ cấp - thứ cấp,motor,30.0,140.0,m3/h,True,0.92,3200,2022,Bơm tuần hoàn lắp biến tần điều chỉnh theo chênh áp
+MTR-02,Bơm nước giải nhiệt tháp (non tải),motor,28.0,160.0,m3/h,False,0.84,3400,2016,Chạy tốc độ cố định toàn thời gian non tải rõ rệt ngoài giờ cao điểm
+HVAC-01,Hệ thống AHU các tầng thương mại,hvac,45.0,38000.0,CMH,True,0.89,3300,2021,Quạt AHU lắp VFD điều khiển theo nhiệt độ gió hồi
+LGT-01,Chiếu sáng khu vực văn phòng & sảnh,lighting,42.0,20000.0,m2,False,0.87,3600,2019,Đèn LED panel 600x600 và đèn hành lang hoạt động liên tục
+OTH-01,Thang máy bơm sinh hoạt & phòng máy chủ,other,45.0,4.0,tổ máy,True,0.90,4500,2020,Tải phụ trợ tòa nhà gồm thang máy biến tần và UPS phòng server

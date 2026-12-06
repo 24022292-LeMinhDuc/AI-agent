@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import itertools
+import sqlite3
 from collections.abc import Mapping, Sequence
 from math import isfinite
+from typing import Any
 
 import numpy as np
 import pandas as pd
 from scipy.optimize import brentq
 
+import db
 from project_config import config_number
 
+from .assets import analyze_equipment_utilization
+from .energy_balance import energy_balance_analysis
+from .sanity_rules import SanityStatus, evaluate_ecm_sanity_rules, worst_sanity_status
 from .utils import (
     GJ_PER_KWH,
     _FUEL_NAMES,
@@ -20,6 +26,8 @@ from .utils import (
     normalize_label,
     reporting_timestamps,
     resolve_measurement_rows,
+    submeter_columns,
+    total_meter_columns,
 )
 from .tariff_pq import (
     _row_prices,
@@ -455,6 +463,168 @@ def _power_factor_opportunity(
         measured_penalty_vnd=float(penalty),
     )
 
+def _build_sanity_context(
+    df: pd.DataFrame,
+    days: pd.Series | None,
+    project_config: Mapping[str, object],
+    *,
+    project_id: str | None = None,
+    equipment_assets: Sequence[Mapping[str, Any]] | None = None,
+    sanity_context: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Thu thập dữ liệu ngữ cảnh thực đo và danh mục thiết bị để chạy Sanity Rules."""
+    context: dict[str, Any] = {}
+    if equipment_assets is not None:
+        context["equipment_assets"] = list(equipment_assets)
+    elif isinstance(project_id, str) and project_id.strip():
+        try:
+            context["equipment_assets"] = db.list_equipment_assets(project_id)
+        except (db.StorageError, sqlite3.Error, ValueError):
+            context["equipment_assets"] = []
+
+    if "power_factor" in df.columns:
+        pf = finite_readings(df["power_factor"])
+        valid_pf = pf.loc[pf.gt(0) & pf.le(1)]
+        if not valid_pf.empty:
+            context["mean_power_factor"] = float(valid_pf.mean())
+
+    has_boiler_cols = "boiler_fuel_kg" in df.columns and "steam_t" in df.columns
+    has_chiller_cols = "kwh_chiller" in df.columns and "cooling_load_rth" in df.columns
+    if has_boiler_cols or has_chiller_cols:
+        try:
+            eb = energy_balance_analysis(df, project_config)
+            if eb.get("boiler_efficiency_pct") is not None:
+                context["boiler_efficiency_pct"] = eb["boiler_efficiency_pct"]
+            if eb.get("chiller_kw_per_rt") is not None:
+                context["chiller_kw_per_rt"] = eb["chiller_kw_per_rt"]
+        except (ValueError, TypeError, KeyError):
+            pass
+
+    if context.get("equipment_assets"):
+        try:
+            util = analyze_equipment_utilization(df, context["equipment_assets"])
+            if util.get("status") == "ok":
+                context["overall_load_factor_pct"] = util.get("overall_load_factor_pct")
+        except (ValueError, TypeError, KeyError):
+            pass
+        load_by_category: dict[str, float] = {}
+        categories = {
+            str(asset.get("category", "")).strip().lower()
+            for asset in context["equipment_assets"]
+            if isinstance(asset, Mapping) and asset.get("category")
+        }
+        for cat in sorted(categories):
+            try:
+                cat_util = analyze_equipment_utilization(df, context["equipment_assets"], category=cat)
+            except (ValueError, TypeError, KeyError):
+                continue
+            if (
+                cat_util.get("status") == "ok"
+                and cat_util.get("measurement_scope") == "category_submeter"
+                and cat_util.get("overall_load_factor_pct") is not None
+            ):
+                load_by_category[cat] = float(cat_util["overall_load_factor_pct"])
+        if load_by_category:
+            context["load_factor_by_category"] = load_by_category
+
+    if days is not None:
+        kwh_cols = [str(col) for col in df.columns if str(col).startswith("kwh_")]
+        boundary = total_meter_columns(df, kwh_cols)
+        if boundary:
+            total_series = df.loc[:, boundary].apply(finite_readings).sum(axis=1, min_count=len(boundary))
+            valid_total = days.notna() & total_series.ge(0)
+            obs_days = int(days.loc[valid_total].nunique())
+            if obs_days > 0:
+                context["total_baseline_kwh"] = float(
+                    total_series.loc[valid_total].sum() / obs_days * 365
+                )
+
+    if sanity_context:
+        context.update(sanity_context)
+    return context
+
+
+def summarize_opportunity_portfolio(
+    opportunities: Sequence[Mapping[str, Any]],
+    *,
+    total_baseline_kwh: float | None = None,
+) -> dict[str, Any]:
+    """Tổng hợp tiết kiệm và NPV danh mục, loại trừ các ECM có sanity_status == BLOCKED."""
+    portfolio_flags: list[dict[str, Any]] = []
+    seen_rules: set[str] = set()
+    for item in opportunities:
+        for raw_flag in item.get("portfolio_sanity_flags") or ():
+            if isinstance(raw_flag, Mapping):
+                rule_id = str(raw_flag.get("rule_id", ""))
+                if rule_id not in seen_rules:
+                    seen_rules.add(rule_id)
+                    portfolio_flags.append(dict(raw_flag))
+
+    has_precomputed_portfolio_flags = any("portfolio_sanity_flags" in item for item in opportunities)
+    if (total_baseline_kwh is not None or not has_precomputed_portfolio_flags) and opportunities:
+        report = evaluate_ecm_sanity_rules(
+            opportunities,
+            {"total_baseline_kwh": total_baseline_kwh} if total_baseline_kwh is not None else None,
+        )
+        portfolio_flags = [flag.to_dict() for flag in report.portfolio_flags]
+
+    saved_kwh_values: list[float] = []
+    saved_vnd_values: list[float] = []
+    npv_values: list[float] = []
+    has_any_npv = False
+    blocked_names: list[str] = []
+    counts = {"PASS": 0, "WARNING": 0, "BLOCKED": 0}
+    item_statuses: list[SanityStatus] = []
+
+    for item in opportunities:
+        status = str(item.get("sanity_status", SanityStatus.PASS.value)).upper()
+        if status not in counts:
+            status = SanityStatus.PASS.value
+        counts[status] += 1
+        item_statuses.append(SanityStatus(status))
+        npv_val = item.get("npv_vnd")
+        is_valid_npv = isinstance(npv_val, (int, float)) and not isinstance(npv_val, bool) and isfinite(npv_val)
+        if is_valid_npv:
+            has_any_npv = True
+        if status == SanityStatus.BLOCKED.value:
+            blocked_names.append(str(item.get("name", "")))
+            continue
+
+        saved_kwh = item.get("saved_kwh")
+        if isinstance(saved_kwh, (int, float)) and not isinstance(saved_kwh, bool) and isfinite(saved_kwh):
+            saved_kwh_values.append(float(saved_kwh))
+        saved_vnd = item.get("saved_vnd", item.get("annual_cost_saved_vnd"))
+        if isinstance(saved_vnd, (int, float)) and not isinstance(saved_vnd, bool) and isfinite(saved_vnd):
+            saved_vnd_values.append(float(saved_vnd))
+        if is_valid_npv:
+            npv_values.append(float(npv_val))
+
+    portfolio_statuses = [
+        *item_statuses,
+        *(
+            SanityStatus(str(flag.get("status", "PASS")))
+            for flag in portfolio_flags
+            if str(flag.get("status", "PASS")) in {s.value for s in SanityStatus}
+        ),
+    ]
+    recommended_npv = (
+        sum(npv_values)
+        if npv_values
+        else (0.0 if has_any_npv else None)
+    )
+    return {
+        "recommended_saved_kwh": sum(saved_kwh_values) if saved_kwh_values else 0.0,
+        "recommended_saved_vnd": sum(saved_vnd_values) if saved_vnd_values else 0.0,
+        "recommended_npv_vnd": recommended_npv,
+        "pass_count": counts["PASS"],
+        "warning_count": counts["WARNING"],
+        "blocked_count": counts["BLOCKED"],
+        "excluded_blocked_names": blocked_names,
+        "portfolio_sanity_flags": portfolio_flags,
+        "portfolio_sanity_status": worst_sanity_status(portfolio_statuses).value,
+    }
+
+
 def list_opportunities(
     df: pd.DataFrame,
     opportunities: Sequence[Mapping[str, object]],
@@ -462,6 +632,9 @@ def list_opportunities(
     emission_factor: float | None,
     *,
     config: Mapping[str, object] | None = None,
+    project_id: str | None = None,
+    equipment_assets: Sequence[Mapping[str, Any]] | None = None,
+    sanity_context: Mapping[str, Any] | None = None,
 ) -> list[dict[str, object]]:
     """Tính cơ hội đo trực tiếp và giữ saving_pct cho cải tạo đặc thù.
 
@@ -497,86 +670,134 @@ def list_opportunities(
         method = str(item.get("method", "assumed"))
 
         if method == "tou_shift":
-            results.append(
-                _tou_shift_opportunity(df, item, days, tariff, emission_factor, capex)
+            result = _tou_shift_opportunity(df, item, days, tariff, emission_factor, capex)
+        elif method == "idle_load":
+            result = _idle_load_opportunity(df, item, days, tariff, emission_factor, capex)
+        elif method == "power_factor_penalty":
+            result = _power_factor_opportunity(
+                df, item, days, tariff, emission_factor, capex, project_config
             )
-            continue
-        if method == "idle_load":
-            results.append(
-                _idle_load_opportunity(df, item, days, tariff, emission_factor, capex)
-            )
-            continue
-        if method == "power_factor_penalty":
-            results.append(
-                _power_factor_opportunity(
-                    df, item, days, tariff, emission_factor, capex, project_config
-                )
-            )
-            continue
-        if method != "assumed":
+        elif method != "assumed":
             raise ValueError(f"Phương pháp cơ hội không được hỗ trợ: {method}.")
-
-        saving_pct = config_number(item["saving_pct"], "saving_pct")
-
-        base_kwh_annual = None
-        observed_days = 0
-        # ------------------------------------------------------------
-        # Kiểm tra cột ``applies_to`` tồn tại
-        # ------------------------------------------------------------
-        if applies_to not in df.columns:
-            annualization_note = f"Không tìm thấy cột {applies_to} trong dữ liệu."
-        # Kiểm tra có ngày đo lường để quy đổi
-        elif days is None:
-            annualization_note = "Cần thời gian đo để quy đổi tiêu thụ năm."
         else:
-            consumption = finite_readings(df[applies_to])
-            # Chỉ giữ các dòng có ngày hợp lệ và tiêu thụ >= 0
-            valid_rows = days.notna() & consumption.ge(0)
-            observed_days = int(days.loc[valid_rows].nunique())
-            if observed_days:
-                # Tính tiêu thụ trung bình trên năm
-                base_kwh_annual = float(
-                    consumption.loc[valid_rows].sum() / observed_days * 365
-                )
-                annualization_note = (
-                    f"Quy đổi bình quân {observed_days} ngày có số đo lên 365 ngày, "
-                    "giả định số đo trong từng ngày đầy đủ và các ngày đại diện cho cả năm."
-                )
+            saving_pct = config_number(item["saving_pct"], "saving_pct")
+
+            base_kwh_annual = None
+            observed_days = 0
+            # ------------------------------------------------------------
+            # Kiểm tra cột ``applies_to`` tồn tại
+            # ------------------------------------------------------------
+            if applies_to not in df.columns:
+                annualization_note = f"Không tìm thấy cột {applies_to} trong dữ liệu."
+            # Kiểm tra có ngày đo lường để quy đổi
+            elif days is None:
+                annualization_note = "Cần thời gian đo để quy đổi tiêu thụ năm."
             else:
-                annualization_note = "Không có số đo kèm ngày hợp lệ để ước tính mức tiêu thụ năm."
+                consumption = finite_readings(df[applies_to])
+                # Chỉ giữ các dòng có ngày hợp lệ và tiêu thụ >= 0
+                valid_rows = days.notna() & consumption.ge(0)
+                observed_days = int(days.loc[valid_rows].nunique())
+                if observed_days:
+                    # Tính tiêu thụ trung bình trên năm
+                    base_kwh_annual = float(
+                        consumption.loc[valid_rows].sum() / observed_days * 365
+                    )
+                    annualization_note = (
+                        f"Quy đổi bình quân {observed_days} ngày có số đo lên 365 ngày, "
+                        "giả định số đo trong từng ngày đầy đủ và các ngày đại diện cho cả năm."
+                    )
+                else:
+                    annualization_note = "Không có số đo kèm ngày hợp lệ để ước tính mức tiêu thụ năm."
 
-        # ------------------------------------------------------------
-        # Tính giá điện (tariff) – an toàn khi days None
-        # ------------------------------------------------------------
-        if row_rates is None:
-            price = None if isinstance(tariff, Mapping) else tariff
-        elif days is None:
-            price = None
-        else:
-            price = _weighted_price(_reading(df, applies_to).where(days.notna()), row_rates)
+            # ------------------------------------------------------------
+            # Tính giá điện (tariff) – an toàn khi days None
+            # ------------------------------------------------------------
+            if row_rates is None:
+                price = None if isinstance(tariff, Mapping) else tariff
+            elif days is None:
+                price = None
+            else:
+                price = _weighted_price(_reading(df, applies_to).where(days.notna()), row_rates)
 
-        # ------------------------------------------------------------
-        # Xây dựng kết quả cho cơ hội
-        # ------------------------------------------------------------
-        result = opportunity(
-            name=name,
-            base_kwh=base_kwh_annual,
-            saving_pct=saving_pct,
-            tariff=price,
-            capex=capex,
-            emission_factor=emission_factor,
-        )
-        # Thêm các trường bổ sung để UI hiển thị
-        result["applies_to"] = applies_to
-        result["base_kwh_annual"] = base_kwh_annual
-        result["observed_days"] = observed_days
-        result["assumption"] = f"{result['assumption']} {annualization_note}"
-        result["method"] = "assumed"
-        result["estimation_method"] = "assumed"
-        result["measurement_status"] = "assumed"
-        result["saving_pct_assumption"] = saving_pct
+            # ------------------------------------------------------------
+            # Xây dựng kết quả cho cơ hội
+            # ------------------------------------------------------------
+            result = opportunity(
+                name=name,
+                base_kwh=base_kwh_annual,
+                saving_pct=saving_pct,
+                tariff=price,
+                capex=capex,
+                emission_factor=emission_factor,
+            )
+            # Thêm các trường bổ sung để UI hiển thị
+            result["applies_to"] = applies_to
+            result["base_kwh_annual"] = base_kwh_annual
+            result["capex_vnd"] = capex
+            result["observed_days"] = observed_days
+            result["assumption"] = f"{result['assumption']} {annualization_note}"
+            result["method"] = "assumed"
+            result["estimation_method"] = "assumed"
+            result["measurement_status"] = "assumed"
+            result["saving_pct_assumption"] = saving_pct
+
+        for meta_key in (
+            "asset_code",
+            "category",
+            "asset_category",
+            "is_vfd_ecm",
+            "is_condensing_boiler",
+            "lifetime_years",
+        ):
+            if meta_key in item and meta_key not in result:
+                result[meta_key] = item[meta_key]
         results.append(result)
+
+    context = _build_sanity_context(
+        df,
+        days,
+        project_config,
+        project_id=project_id,
+        equipment_assets=equipment_assets,
+        sanity_context=sanity_context,
+    )
+    sanity_report = evaluate_ecm_sanity_rules(results, context)
+    serialized_portfolio_flags = [flag.to_dict() for flag in sanity_report.portfolio_flags]
+    for item, status, flags in zip(
+        results, sanity_report.item_statuses, sanity_report.item_flags, strict=True
+    ):
+        item["sanity_status"] = status.value
+        item["sanity_flags"] = [flag.to_dict() for flag in flags]
+        item["portfolio_sanity_flags"] = serialized_portfolio_flags
     return results
+
+
+def evaluate_ecm_portfolio(
+    df: pd.DataFrame,
+    opportunities: Sequence[Mapping[str, object]],
+    tariff: float | Mapping[str, float],
+    emission_factor: float | None,
+    *,
+    config: Mapping[str, object] | None = None,
+    project_id: str | None = None,
+    equipment_assets: Sequence[Mapping[str, Any]] | None = None,
+    sanity_context: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Đánh giá đầy đủ danh mục ECM kèm kiểm định kỹ thuật và tổng hợp loại trừ ECM BLOCKED."""
+    items = list_opportunities(
+        df,
+        opportunities,
+        tariff,
+        emission_factor,
+        config=config,
+        project_id=project_id,
+        equipment_assets=equipment_assets,
+        sanity_context=sanity_context,
+    )
+    return {
+        "opportunities": items,
+        **summarize_opportunity_portfolio(items),
+    }
 
 
 # Giữ điểm vào đã có cho các script dùng tên này.

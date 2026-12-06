@@ -35,8 +35,10 @@ from analytics.energy_balance import energy_balance_analysis as _energy_balance_
 from analytics.tariff_pq import tariff_and_power_quality_analysis as _tariff_and_power_quality_analysis
 from analytics.opportunities import (
     evaluate_ecm_financials as _evaluate_ecm_financials,
+    evaluate_ecm_portfolio as _evaluate_ecm_portfolio,
     list_opportunities as _list_opportunities,
     opportunity,
+    summarize_opportunity_portfolio,
 )
 from project_config import load_project_config
 
@@ -113,6 +115,8 @@ def list_opportunities(
     tariff: float | Mapping[str, float] | None = None,
     emission_factor: float | None = None, *, project_id: str | None = None,
     config: Mapping[str, Any] | None = None,
+    equipment_assets: Sequence[Mapping[str, Any]] | None = None,
+    sanity_context: Mapping[str, Any] | None = None,
 ):
     selected_config = load_project_config(project_id) if project_id else (config or {})
     selected_opportunities = selected_config.get("opportunities", opportunities or [])
@@ -122,7 +126,29 @@ def list_opportunities(
         raise ValueError("Cần cấu hình 'tariff_vnd_per_kwh' để tính cơ hội.")
     return _list_opportunities(
         df, selected_opportunities, selected_tariff, selected_emission,
-        config=selected_config,
+        config=selected_config, project_id=project_id,
+        equipment_assets=equipment_assets, sanity_context=sanity_context,
+    )
+
+
+def evaluate_ecm_portfolio(
+    df, opportunities: Sequence[Mapping[str, object]] | None = None,
+    tariff: float | Mapping[str, float] | None = None,
+    emission_factor: float | None = None, *, project_id: str | None = None,
+    config: Mapping[str, Any] | None = None,
+    equipment_assets: Sequence[Mapping[str, Any]] | None = None,
+    sanity_context: Mapping[str, Any] | None = None,
+):
+    selected_config = load_project_config(project_id) if project_id else (config or {})
+    selected_opportunities = selected_config.get("opportunities", opportunities or [])
+    selected_tariff = selected_config.get("tariff_vnd_per_kwh", tariff)
+    selected_emission = selected_config.get("emission_factor_kg_per_kwh", emission_factor)
+    if selected_tariff is None:
+        raise ValueError("Cần cấu hình 'tariff_vnd_per_kwh' để tính cơ hội.")
+    return _evaluate_ecm_portfolio(
+        df, selected_opportunities, selected_tariff, selected_emission,
+        config=selected_config, project_id=project_id,
+        equipment_assets=equipment_assets, sanity_context=sanity_context,
     )
 
 
@@ -160,6 +186,7 @@ __all__ = [
     "energy_balance_analysis",
     "enpi_regression",
     "evaluate_ecm_financials",
+    "evaluate_ecm_portfolio",
     "finite_readings",
     "list_opportunities",
     "math_eval",
@@ -170,6 +197,7 @@ __all__ = [
     "resolve_measurement_rows",
     "seu_pareto",
     "submeter_columns",
+    "summarize_opportunity_portfolio",
     "tariff_and_power_quality_analysis",
     "total_kwh",
     "total_meter_columns",

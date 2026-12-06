@@ -51,6 +51,18 @@ _DATE = re.compile(r"\d{4}-\d{2}(?:-\d{2})?(?:[T ]\d{2}:\d{2}[:.\d+Z-]*)?")
 _REFERENCE_LABEL = re.compile(
     r"\b(?:scope\s*[123]|ISO\s+\d{4,5}(?::\d{4})?|ASHRAE\s+(?:Guideline\s+)?14(?:-\d{4})?)\b", re.IGNORECASE
 )
+_RECOMMEND_CLAIM = re.compile(
+    r"\b(?:khuyến\s+nghị|đề\s+xuất|triển\s+khai|nên\s+thực\s+hiện|nên\s+lắp(?:\s+đặt)?|"
+    r"nên\s+áp\s+dụng|ưu\s+tiên\s+thực\s+hiện|recommend(?:ed|ing|s)?|propose[ds]?|"
+    r"implement(?:ing)?|deploy(?:ing)?)\b",
+    re.IGNORECASE,
+)
+_EXCLUSION_CONTEXT = re.compile(
+    r"\b(?:không\s+khuyến\s+nghị|không\s+đề\s+xuất|không\s+nên|loại\s+trừ|đã\s+loại|"
+    r"bị\s+loại|bị\s+chặn|không\s+áp\s+dụng|không\s+khả\s+thi|từ\s+chối|"
+    r"blocked|excluded?|do\s+not\s+recommend|not\s+recommended|reject(?:ed)?)\b",
+    re.IGNORECASE,
+)
 _METER = re.compile(
     r"\b(?:(?P<chiller>chiller)|(?P<lighting>lighting|chiếu sáng)|"
     r"(?P<compressed_air>compressed air|khí nén)|(?P<production>production|điện sản xuất)|"
@@ -64,8 +76,11 @@ _METRIC = re.compile(
 )
 _FIELD_METRICS = {
     "actual_kwh": "actual", "total_kwh": "actual", "metered_total_kwh": "actual",
-    "energy_kwh_by_column": "actual", "expected_kwh": "baseline", "base_kwh_annual": "baseline",
+    "post_annual_kwh": "actual", "energy_kwh_by_column": "actual",
+    "expected_kwh": "baseline", "base_kwh_annual": "baseline",
+    "baseline_annual_kwh": "baseline", "equivalent_kwh": "baseline",
     "saved_kwh": "savings", "savings_kwh": "savings", "annual_kwh_saved": "savings",
+    "annual_savings_kwh": "savings",
     "saved_vnd": "savings", "annual_cost_saved_vnd": "savings", "shift_savings_vnd": "savings",
     "savings_pct": "savings", "saving_pct": "saving_assumption", "annual_co2_saved_t": "savings",
     "co2_tonnes": "savings", "roi_pct": "roi", "payback_months": "payback",
@@ -134,10 +149,10 @@ def _field_unit(path: tuple[str, ...]) -> str:
     words = set(keys.replace("_", " ").split())
     if words & {"rows", "count", "days", "months", "missing", "removed", "interpolated", "observations"}:
         return "count"
-    if words & {"share", "cum", "ratio", "fraction"} or "confidence_level" in path:
-        return "fraction"
     if words & {"pct", "percent", "percentage"}:
         return "%"
+    if words & {"share", "cum", "ratio", "fraction"} or "confidence_level" in path:
+        return "fraction"
     for token, unit in (("vnd_per_kwh", "vnd/kwh"), ("kwh_per_ton", "kwh/tấn"),
                         ("kwh_per_m2", "kwh/m2"), ("kgco2e_per_kwh", "kgco2e/kwh"),
                         ("co2_tonnes", "tco2e")):
@@ -344,6 +359,53 @@ def _written_quantity_spans(claim: str) -> list[tuple[int, int]]:
     return sorted(matches)
 
 
+def _blocked_ecm_names(payload: Any) -> list[str]:
+    items = payload if isinstance(payload, list) else (
+        payload.get("opportunities") if isinstance(payload, dict) and isinstance(payload.get("opportunities"), list) else ()
+    )
+    names: list[str] = []
+    for item in items:
+        if (
+            isinstance(item, dict)
+            and str(item.get("sanity_status", "")).upper() == "BLOCKED"
+            and isinstance(item.get("name"), str)
+            and item["name"].strip()
+        ):
+            names.append(item["name"].strip())
+    return names
+
+
+def _blocked_ecm_violations(answer: str, results: dict[int, Any]) -> list[dict[str, Any]]:
+    blocked_by_run = {
+        run_id: _blocked_ecm_names(payload)
+        for run_id, payload in results.items()
+    }
+    blocked_by_run = {run_id: names for run_id, names in blocked_by_run.items() if names}
+    if not blocked_by_run:
+        return []
+
+    violations: list[dict[str, Any]] = []
+    seen: set[tuple[int, str]] = set()
+    cleaned = answer.replace("**", "").replace("`", "")
+    for sentence in re.split(r"[\n;!?]+|\.(?!\d)(?=\s|$)", cleaned):
+        normalized_sentence = " ".join(sentence.lower().split())
+        if not normalized_sentence or not _RECOMMEND_CLAIM.search(normalized_sentence):
+            continue
+        if _EXCLUSION_CONTEXT.search(normalized_sentence):
+            continue
+        cited_ids = extract_run_ids(sentence)
+        candidate_runs = cited_ids or list(blocked_by_run)
+        for run_id in candidate_runs:
+            for name in blocked_by_run.get(run_id, ()):
+                normalized_name = " ".join(name.lower().split())
+                if normalized_name and normalized_name in normalized_sentence:
+                    key = (run_id, name)
+                    if key not in seen:
+                        seen.add(key)
+                        violations.append({"ecm": name, "run_id": run_id})
+    return violations
+
+
 def verify_results(answer: str, results: dict[int, Any]) -> dict[str, Any]:
     """Đối chiếu từng số với các run được trích dẫn tại câu đó."""
     run_ids = extract_run_ids(answer)
@@ -383,10 +445,18 @@ def verify_results(answer: str, results: dict[int, Any]) -> dict[str, Any]:
             if not ids:
                 missing_citations.append(match[0])
 
+    blocked_violations = _blocked_ecm_violations(
+        answer,
+        {run_id: results[run_id] for run_id in run_ids if run_id in results} if run_ids else results,
+    )
+    for item in blocked_violations:
+        issues.append({"blocked_ecm_recommended": item["ecm"], "run_id": item["run_id"]})
+
     unmatched = [item for item in checked if not item["matched"]]
     return {
-        "verified": bool(run_ids) and not missing_ids and not unmatched,
+        "verified": bool(run_ids) and not missing_ids and not unmatched and not blocked_violations,
         "run_ids": run_ids, "missing_run_ids": missing_ids,
         "numbers_checked": checked, "unmatched_numbers": unmatched,
         "missing_citations": missing_citations, "issues": issues,
+        "blocked_recommendations": blocked_violations,
     }

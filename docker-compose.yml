@@ -1,0 +1,35 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8501:8501"
+    environment:
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      LLM_PROVIDER: "${LLM_PROVIDER:-gemini}"
+      LLM_MODEL: "${LLM_MODEL:-gemini-2.5-flash}"
+      PDF_EXPORT_BACKEND: "${PDF_EXPORT_BACKEND:-auto}"
+      DATABASE_URL: "sqlite:////app/storage/runs.db"
+      INGESTION_OUTPUT_DIR: "/app/storage/ingested"
+    volumes:
+      - ./storage:/app/storage
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    environment:
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      LLM_PROVIDER: "${LLM_PROVIDER:-gemini}"
+      LLM_MODEL: "${LLM_MODEL:-gemini-2.5-flash}"
+      PDF_EXPORT_BACKEND: "${PDF_EXPORT_BACKEND:-auto}"
+      DATABASE_URL: "sqlite:////app/storage/runs.db"
+      INGESTION_OUTPUT_DIR: "/app/storage/ingested"
+    volumes:
+      - ./storage:/app/storage
+    restart: unless-stopped

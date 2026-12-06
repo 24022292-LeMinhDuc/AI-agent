@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import date
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, Self, cast, get_args
 
 from pydantic import (
     MISSING,
@@ -16,7 +16,6 @@ from pydantic import (
     model_validator,
 )
 
-from energy_baseline import BASELINE_DRIVERS
 from llm_provider import CompatibleFunctionDeclaration
 
 
@@ -175,7 +174,7 @@ class EnergyBaseline(ToolArgs):
         examples=["kwh_total", "kwh_chiller"],
     )
     drivers: Annotated[list[BaselineDriver], AfterValidator(_unique)] = Field(
-        max_length=len(BASELINE_DRIVERS),
+        max_length=len(get_args(BaselineDriver)),
         json_schema_extra={"uniqueItems": True},
         description="Các biến đã ánh xạ, mỗi biến một lần. OLS cần ít nhất một biến. Mô hình nhiệt và auto cho phép danh sách rỗng.",
         examples=[["production_t", "cdd"], ["operating_hours", "occupancy_pct"], []],
@@ -236,7 +235,7 @@ class ComparePeriods(ToolArgs):
 
 
 class ListOpportunities(ToolArgs):
-    """Liệt kê các cơ hội mẫu từ cấu hình phía máy chủ."""
+    """Liệt kê cơ hội từ cấu hình kèm kiểm định kỹ thuật Sanity Rules; tuyệt đối không khuyến nghị ECM có sanity_status là BLOCKED và phải nêu rõ WARNING nếu có."""
 
 
 class AuditOverview(ToolArgs):
@@ -259,6 +258,195 @@ class MathEval(ToolArgs):
     )
 
 
+EQUIPMENT_CATEGORIES: tuple[str, ...] = (
+    "motor",
+    "chiller",
+    "boiler",
+    "compressor",
+    "hvac",
+    "lighting",
+    "other",
+)
+EquipmentCategory = Literal[
+    "motor",
+    "chiller",
+    "boiler",
+    "compressor",
+    "hvac",
+    "lighting",
+    "other",
+]
+
+
+def _strip_required_text(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("Trường văn bản không được để trống.")
+    return cleaned
+
+
+def _strip_optional_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+class AnalyzeEquipmentUtilization(ToolArgs):
+    """Đối chiếu công suất thiết kế (Nameplate) trong danh mục thiết bị với phụ tải thực đo."""
+
+    category: EquipmentCategory | MISSING = Field(
+        default=MISSING,
+        description=(
+            "Lọc theo nhóm thiết bị (motor, chiller, boiler, compressor, hvac, lighting, other). "
+            "Bỏ trống để phân tích toàn bộ danh mục thiết bị."
+        ),
+        examples=["chiller"],
+    )
+    asset_code: Annotated[
+        str,
+        Field(min_length=1, max_length=100, pattern=r"\S"),
+        AfterValidator(_strip_required_text),
+    ] | MISSING = Field(
+        default=MISSING,
+        description="Lọc theo một mã thiết bị cụ thể trong danh mục (ví dụ CH-01). Bỏ trống để phân tích tất cả.",
+        examples=["CH-01"],
+    )
+
+
+class RetrofitIsolationMV(ToolArgs):
+    """Đánh giá tiết kiệm năng lượng cấp thiết bị theo IPMVP Option A hoặc Option B."""
+
+    option: Literal["option_a", "option_b"] = Field(
+        description=(
+            "Phương pháp IPMVP áp dụng: option_a (đo công suất trước/sau + giờ cố định) "
+            "hoặc option_b (đo trực tiếp chuỗi thời gian thiết bị trước/sau)."
+        ),
+        examples=["option_a"],
+    )
+    baseline_power_kw: float | MISSING = Field(
+        default=MISSING,
+        gt=0.0,
+        description="Công suất trung bình đo được trước cải tạo (kW) cho Option A.",
+        examples=[45.0],
+    )
+    post_power_kw: float | MISSING = Field(
+        default=MISSING,
+        ge=0.0,
+        description="Công suất trung bình đo được sau cải tạo (kW) cho Option A.",
+        examples=[28.0],
+    )
+    baseline_power_samples_kw: list[Annotated[float, Field(ge=0.0)]] | MISSING = Field(
+        default=MISSING,
+        min_length=1,
+        description="Danh sách các điểm đo công suất trước cải tạo (kW) cho Option A.",
+        examples=[[45.0, 44.5, 45.5]],
+    )
+    post_power_samples_kw: list[Annotated[float, Field(ge=0.0)]] | MISSING = Field(
+        default=MISSING,
+        min_length=1,
+        description="Danh sách các điểm đo công suất sau cải tạo (kW) cho Option A.",
+        examples=[[28.0, 27.5, 28.5]],
+    )
+    stipulated_hours_yr: float | MISSING = Field(
+        default=MISSING,
+        gt=0.0,
+        le=8784.0,
+        description="Số giờ vận hành cố định mỗi năm (0 < giờ <= 8784) cho Option A.",
+        examples=[4800.0],
+    )
+    equipment_name: Annotated[
+        str,
+        Field(min_length=1, max_length=200, pattern=r"\S"),
+        AfterValidator(_strip_required_text),
+    ] | MISSING = Field(
+        default=MISSING,
+        description="Tên hoặc mã thiết bị được đánh giá cải tạo (tùy chọn).",
+        examples=["Bơm giải nhiệt MTR-03"],
+    )
+    energy_col: Meter | MISSING = Field(
+        default=MISSING,
+        description="Tên cột điện năng thiết bị sau ánh xạ (bắt đầu bằng kwh_) cho Option B.",
+        examples=["kwh_chiller"],
+    )
+    baseline_start: Day | MISSING = Field(
+        default=MISSING,
+        description="Ngày đầu kỳ đo trước cải tạo (YYYY-MM-DD) cho Option B.",
+        examples=["2026-11-01"],
+    )
+    baseline_end: Day | MISSING = Field(
+        default=MISSING,
+        description="Ngày cuối kỳ đo trước cải tạo (YYYY-MM-DD) cho Option B.",
+        examples=["2026-11-30"],
+    )
+    reporting_start: Day | MISSING = Field(
+        default=MISSING,
+        description="Ngày đầu kỳ đo sau cải tạo (YYYY-MM-DD) cho Option B.",
+        examples=["2026-12-01"],
+    )
+    reporting_end: Day | MISSING = Field(
+        default=MISSING,
+        description="Ngày cuối kỳ đo sau cải tạo (YYYY-MM-DD) cho Option B.",
+        examples=["2026-12-31"],
+    )
+    meter_accuracy_pct: float | MISSING = Field(
+        default=MISSING,
+        ge=0.0,
+        le=20.0,
+        description="Sai số cấp chính xác đồng hồ đo (%) trong [0, 20]. Bỏ trống để dùng cấu hình dự án.",
+        examples=[1.0],
+    )
+    confidence_level: float | MISSING = Field(
+        default=MISSING,
+        gt=0.5,
+        lt=1.0,
+        description="Mức tin cậy thống kê (ví dụ 0.90 hoặc 0.95). Bỏ trống để dùng cấu hình dự án.",
+        examples=[0.90],
+    )
+
+    @model_validator(mode="after")
+    def check_option_requirements(self) -> Self:
+        if self.option == "option_a":
+            has_base = (
+                self.baseline_power_kw is not MISSING
+                or self.baseline_power_samples_kw is not MISSING
+            )
+            has_post = (
+                self.post_power_kw is not MISSING
+                or self.post_power_samples_kw is not MISSING
+            )
+            if not (has_base and has_post):
+                raise ValueError(
+                    "Option A cần công suất trước và sau cải tạo (đơn trị hoặc danh sách mẫu đo)."
+                )
+        else:
+            required_b = (
+                self.energy_col,
+                self.baseline_start,
+                self.baseline_end,
+                self.reporting_start,
+                self.reporting_end,
+            )
+            if any(field is MISSING for field in required_b):
+                raise ValueError(
+                    "Option B cần đầy đủ energy_col, baseline_start, baseline_end, reporting_start, reporting_end."
+                )
+            baseline_start = cast(str, self.baseline_start)
+            baseline_end = cast(str, self.baseline_end)
+            reporting_start = cast(str, self.reporting_start)
+            reporting_end = cast(str, self.reporting_end)
+            if not (
+                baseline_start
+                <= baseline_end
+                < reporting_start
+                <= reporting_end
+            ):
+                raise ValueError(
+                    "Option B: kỳ cơ sở phải kết thúc trước ngày bắt đầu kỳ báo cáo."
+                )
+        return self
+
+
 TOOL_MODELS: dict[str, type[ToolArgs]] = {
     "energy_balance": EnergyBalance,
     "tariff_power_quality": TariffPowerQuality,
@@ -272,7 +460,124 @@ TOOL_MODELS: dict[str, type[ToolArgs]] = {
     "list_opportunities": ListOpportunities,
     "audit_overview": AuditOverview,
     "math_eval": MathEval,
+    "analyze_equipment_utilization": AnalyzeEquipmentUtilization,
+    "retrofit_isolation_mv": RetrofitIsolationMV,
 }
+
+
+class EquipmentAssetRecord(BaseModel):
+    """Hồ sơ một thiết bị hiện trường trong Danh mục Thiết bị (ISO 50002 / EN 16247)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    id: int | None = Field(
+        default=None,
+        ge=1,
+        description="Khóa chính bản ghi thiết bị trong cơ sở dữ liệu.",
+        examples=[1],
+    )
+    project_id: Annotated[
+        str,
+        Field(min_length=1, max_length=200, pattern=r"\S"),
+        AfterValidator(_strip_required_text),
+    ] | None = Field(
+        default=None,
+        description="Mã định danh dự án sở hữu thiết bị.",
+        examples=["default-project"],
+    )
+    asset_code: Annotated[
+        str,
+        Field(min_length=1, max_length=100, pattern=r"\S"),
+        AfterValidator(_strip_required_text),
+    ] = Field(
+        description="Mã thiết bị duy nhất trong phạm vi một dự án.",
+        examples=["CH-01"],
+    )
+    name: Annotated[
+        str,
+        Field(min_length=1, max_length=200, pattern=r"\S"),
+        AfterValidator(_strip_required_text),
+    ] = Field(
+        description="Tên mô tả thiết bị hiện trường.",
+        examples=["Chiller ly tâm số 1"],
+    )
+    category: EquipmentCategory = Field(
+        description="Nhóm thiết bị chuẩn hóa theo danh mục kiểm toán.",
+        examples=["chiller"],
+    )
+    rated_power_kw: float = Field(
+        gt=0.0,
+        description="Công suất điện định mức của thiết bị (kW), phải lớn hơn 0.",
+        examples=[180.0],
+    )
+    rated_capacity: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Công suất hoặc năng lực thiết kế đầu ra (nếu có).",
+        examples=[350.0],
+    )
+    capacity_unit: Annotated[
+        str | None,
+        Field(max_length=50),
+        AfterValidator(_strip_optional_text),
+    ] = Field(
+        default=None,
+        description="Đơn vị của rated_capacity (ví dụ: RT, m3/min, tấn hơi/h, lumen).",
+        examples=["RT"],
+    )
+    has_vfd: bool = Field(
+        default=False,
+        description="Thiết bị có lắp biến tần (VFD) hay không.",
+        examples=[True],
+    )
+    efficiency_rated: float | None = Field(
+        default=None,
+        gt=0.0,
+        le=1.0,
+        description="Hiệu suất định mức dạng tỷ phần thập phân trong khoảng (0, 1.0] (ví dụ 0.92 cho 92%).",
+        examples=[0.92],
+    )
+    operating_hours_yr: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=8784.0,
+        description="Số giờ vận hành ước tính mỗi năm (từ 0 đến 8784 giờ/năm).",
+        examples=[4800.0],
+    )
+    install_year: int | None = Field(
+        default=None,
+        ge=1900,
+        le=2100,
+        description="Năm lắp đặt thiết bị.",
+        examples=[2021],
+    )
+    notes: Annotated[
+        str | None,
+        Field(max_length=4000),
+        AfterValidator(_strip_optional_text),
+    ] = Field(
+        default=None,
+        description="Ghi chú khảo sát hiện trường bổ sung.",
+        examples=["Chạy nền 2 ca/ngày"],
+    )
+    created_at: Annotated[
+        str | None,
+        Field(max_length=64),
+        AfterValidator(_strip_optional_text),
+    ] = Field(
+        default=None,
+        description="Thời điểm tạo bản ghi dạng ISO timestamp.",
+        examples=["2026-01-01T00:00:00+00:00"],
+    )
+    updated_at: Annotated[
+        str | None,
+        Field(max_length=64),
+        AfterValidator(_strip_optional_text),
+    ] = Field(
+        default=None,
+        description="Thời điểm cập nhật bản ghi gần nhất dạng ISO timestamp.",
+        examples=["2026-01-01T00:00:00+00:00"],
+    )
 
 
 class ToolDeclaration(CompatibleFunctionDeclaration):

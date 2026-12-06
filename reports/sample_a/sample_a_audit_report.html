@@ -1,0 +1,593 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>Báo cáo kiểm toán năng lượng</title>
+  <style>
+    @page { size: A4; margin: 18mm 16mm 20mm; @bottom-right { content: "Trang " counter(page) " / " counter(pages); color: #687a75; font-size: 8pt; } }
+    :root { color: #18332e; font-family: "Noto Sans", "DejaVu Sans", Arial, sans-serif; font-size: 9pt; }
+    body { margin: 0; line-height: 1.45; }
+    h1, h2, h3 { color: #126b5c; page-break-after: avoid; break-after: avoid; }
+    h1 { font-size: 23pt; margin: 0 0 8mm; }
+    h2 { font-size: 15pt; border-bottom: 1px solid #d4e4df; padding-bottom: 2mm; margin-top: 9mm; }
+    h3 { font-size: 11pt; margin: 5mm 0 2mm; }
+    .cover { min-height: 230mm; display: flex; flex-direction: column; justify-content: center; page-break-after: always; break-after: page; }
+    .eyebrow { color: #71837e; font-size: 9pt; letter-spacing: 1.5pt; text-transform: uppercase; }
+    .meta { color: #52635e; }
+    .verification { border-left: 3px solid #148a79; background: #eff8f5; padding: 3mm 4mm; page-break-inside: avoid; break-inside: avoid; }
+    .verification.unverified { border-color: #bc7620; background: #fff7e8; }
+    .note-box { border-left: 3px solid #687a75; background: #f4f7f6; padding: 3mm 4mm; margin: 3mm 0 5mm; page-break-inside: avoid; break-inside: avoid; }
+    .warning-box { border-left: 3px solid #d97706; background: #fffbeb; color: #78350f; padding: 3mm 4mm; margin: 3mm 0 5mm; page-break-inside: avoid; break-inside: avoid; }
+    .excluded-box { border-left: 3px solid #b91c1c; background: #fef2f2; color: #7f1d1d; padding: 3mm 4mm; margin: 4mm 0 6mm; page-break-inside: avoid; break-inside: avoid; }
+    .badge { display: inline-block; padding: 0.5mm 2mm; border-radius: 999px; font-size: 7.5pt; font-weight: 700; }
+    .badge-pass { color: #14532d; background: #dcfce7; border: 1px solid #86efac; }
+    .badge-warning { color: #854d0e; background: #fef9c3; border: 1px solid #fde047; }
+    .badge-blocked { color: #991b1b; background: #fee2e2; border: 1px solid #fca5a5; }
+    table { border-collapse: collapse; width: 100%; margin: 3mm 0 6mm; font-size: 8.2pt; page-break-inside: avoid; break-inside: avoid; }
+    thead { display: table-header-group; }
+    tr { page-break-inside: avoid; break-inside: avoid; page-break-after: auto; }
+    th, td { border: 1px solid #d6e2df; padding: 2mm; text-align: left; vertical-align: top; }
+    th { color: #153f37; background: #e8f2ef; }
+    .kpis { display: flex; gap: 3mm; margin: 5mm 0 8mm; page-break-inside: avoid; break-inside: avoid; }
+    .kpi { border: 1px solid #d6e2df; border-radius: 3px; flex: 1; padding: 3.5mm; }
+    .kpi strong { color: #126b5c; display: block; font-size: 12pt; margin-top: 1.5mm; }
+    figure { margin: 6mm 0; page-break-inside: avoid; break-inside: avoid; }
+    figure img { width: 100%; height: auto; }
+    figcaption { color: #687a75; font-size: 8pt; }
+    .tier-block { page-break-inside: avoid; break-inside: avoid; margin-bottom: 4mm; }
+    .text-block { white-space: pre-wrap; }
+    .muted { color: #687a75; }
+  </style>
+</head>
+<body>
+  <section class="cover">
+    <p class="eyebrow">Hồ sơ kiểm toán năng lượng · ISO 50002 &amp; ISO 50015</p>
+    <h1>Báo cáo kiểm toán năng lượng</h1>
+    <h2>Nh? m?y m?u A</h2>
+    <p class="meta">Mã dự án: export-sample-a</p>
+    <p class="meta">Kỳ dữ liệu: 2025-11-01 — 2026-10-31</p>
+    <p class="meta">Ngày tạo (UTC): 2026-12-06T07:49:25+00:00</p>
+    <p class="meta">Tệp nguồn: sample_a.csv</p>
+    <p class="meta">Trang tính: —</p>
+  </section>
+
+  <h2>Tóm tắt điều hành</h2>
+  <p class="text-block">Báo cáo tổng hợp các kết quả tính toán tất định từ dữ liệu đã xác nhận. Các hạng mục SEU được xếp theo mức tiêu thụ. Kế hoạch hành động ghi nhận các cơ hội đã được duyệt. Các ước tính cần được xem cùng giả định và giới hạn dữ liệu.</p>
+  
+  <p class="verification">
+    Kiểm chứng số liệu diễn giải: not_generated · 0 lượt Gemini ·
+    run_id —
+    · B?n xu?t m?u offline s? d?ng di?n gi?i c? ??nh.
+  </p>
+
+  <h2>Bảng KPI</h2>
+  <div class="kpis">
+    <div class="kpi">Tổng điện năng<strong>4,472,066.40 kWh</strong></div><div class="kpi">Số dòng<strong>365</strong></div><div class="kpi">EnPI<strong>341.67 kWh/tấn</strong></div><div class="kpi">Ngưỡng SEU<strong>80.00%</strong></div>
+  </div>
+
+  <figure><img src="data:image/svg+xml;base64,PHN2ZyBjbGFzcz0ibWFpbi1zdmciIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgeG1sbnM6eGxpbms9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkveGxpbmsiIHdpZHRoPSIxMjAwIiBoZWlnaHQ9IjYyMCIgc3R5bGU9IiIgdmlld0JveD0iMCAwIDEyMDAgNjIwIj48cmVjdCB4PSIwIiB5PSIwIiB3aWR0aD0iMTIwMCIgaGVpZ2h0PSI2MjAiIHN0eWxlPSJmaWxsOiByZ2IoMjU1LCAyNTUsIDI1NSk7IGZpbGwtb3BhY2l0eTogMTsiLz48ZGVmcyBpZD0iZGVmcy1lNjQxYzgiPjxnIGNsYXNzPSJjbGlwcyI+PGNsaXBQYXRoIGlkPSJjbGlwZTY0MWM4eHlwbG90IiBjbGFzcz0icGxvdGNsaXAiPjxyZWN0IHdpZHRoPSI5NzcuNTk5OTk5OTk5OTk5OSIgaGVpZ2h0PSI0MzUiLz48L2NsaXBQYXRoPjxjbGlwUGF0aCBpZD0iY2xpcGU2NDFjOHh5MnBsb3QiIGNsYXNzPSJwbG90Y2xpcCI+PHJlY3Qgd2lkdGg9Ijk3Ny41OTk5OTk5OTk5OTk5IiBoZWlnaHQ9IjQzNSIvPjwvY2xpcFBhdGg+PGNsaXBQYXRoIGNsYXNzPSJheGVzY2xpcCIgaWQ9ImNsaXBlNjQxYzh4Ij48cmVjdCB4PSI4MCIgeT0iMCIgd2lkdGg9Ijk3Ny41OTk5OTk5OTk5OTk5IiBoZWlnaHQ9IjYyMCIvPjwvY2xpcFBhdGg+PGNsaXBQYXRoIGNsYXNzPSJheGVzY2xpcCIgaWQ9ImNsaXBlNjQxYzh5Ij48cmVjdCB4PSIwIiB5PSIxMDAiIHdpZHRoPSIxMjAwIiBoZWlnaHQ9IjQzNSIvPjwvY2xpcFBhdGg+PGNsaXBQYXRoIGNsYXNzPSJheGVzY2xpcCIgaWQ9ImNsaXBlNjQxYzh4eSI+PHJlY3QgeD0iODAiIHk9IjEwMCIgd2lkdGg9Ijk3Ny41OTk5OTk5OTk5OTk5IiBoZWlnaHQ9IjQzNSIvPjwvY2xpcFBhdGg+PGNsaXBQYXRoIGNsYXNzPSJheGVzY2xpcCIgaWQ9ImNsaXBlNjQxYzh5MiI+PHJlY3QgeD0iMCIgeT0iMTAwIiB3aWR0aD0iMTIwMCIgaGVpZ2h0PSI0MzUiLz48L2NsaXBQYXRoPjxjbGlwUGF0aCBjbGFzcz0iYXhlc2NsaXAiIGlkPSJjbGlwZTY0MWM4eHkyIj48cmVjdCB4PSI4MCIgeT0iMTAwIiB3aWR0aD0iOTc3LjU5OTk5OTk5OTk5OTkiIGhlaWdodD0iNDM1Ii8+PC9jbGlwUGF0aD48L2c+PGcgY2xhc3M9ImdyYWRpZW50cyIvPjxnIGNsYXNzPSJwYXR0ZXJucyIvPjwvZGVmcz48ZyBjbGFzcz0iYmdsYXllciIvPjxnIGNsYXNzPSJsYXllci1iZWxvdyI+PGcgY2xhc3M9ImltYWdlbGF5ZXIiLz48ZyBjbGFzcz0ic2hhcGVsYXllciIvPjwvZz48ZyBjbGFzcz0iY2FydGVzaWFubGF5ZXIiPjxnIGNsYXNzPSJzdWJwbG90IHh5Ij48ZyBjbGFzcz0ibGF5ZXItc3VicGxvdCI+PGcgY2xhc3M9InNoYXBlbGF5ZXIiLz48ZyBjbGFzcz0iaW1hZ2VsYXllciIvPjwvZz48ZyBjbGFzcz0ibWlub3ItZ3JpZGxheWVyIj48ZyBjbGFzcz0ieCIvPjxnIGNsYXNzPSJ5Ii8+PGcgY2xhc3M9InkyIi8+PC9nPjxnIGNsYXNzPSJncmlkbGF5ZXIiPjxnIGNsYXNzPSJ4Ii8+PGcgY2xhc3M9InkiPjxwYXRoIGNsYXNzPSJ5Z3JpZCBjcmlzcCIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMCw0NDcuNTcpIiBkPSJNODAsMGg5NzcuNTk5OTk5OTk5OTk5OSIgc3R5bGU9InN0cm9rZTogcmdiKDIzNSwgMjQwLCAyNDgpOyBzdHJva2Utb3BhY2l0eTogMTsgc3Ryb2tlLXdpZHRoOiAxcHg7Ii8+PHBhdGggY2xhc3M9InlncmlkIGNyaXNwIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgwLDM2MC4xMykiIGQ9Ik04MCwwaDk3Ny41OTk5OTk5OTk5OTk5IiBzdHlsZT0ic3Ryb2tlOiByZ2IoMjM1LCAyNDAsIDI0OCk7IHN0cm9rZS1vcGFjaXR5OiAxOyBzdHJva2Utd2lkdGg6IDFweDsiLz48cGF0aCBjbGFzcz0ieWdyaWQgY3Jpc3AiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAsMjcyLjcpIiBkPSJNODAsMGg5NzcuNTk5OTk5OTk5OTk5OSIgc3R5bGU9InN0cm9rZTogcmdiKDIzNSwgMjQwLCAyNDgpOyBzdHJva2Utb3BhY2l0eTogMTsgc3Ryb2tlLXdpZHRoOiAxcHg7Ii8+PHBhdGggY2xhc3M9InlncmlkIGNyaXNwIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgwLDE4NS4yNikiIGQ9Ik04MCwwaDk3Ny41OTk5OTk5OTk5OTk5IiBzdHlsZT0ic3Ryb2tlOiByZ2IoMjM1LCAyNDAsIDI0OCk7IHN0cm9rZS1vcGFjaXR5OiAxOyBzdHJva2Utd2lkdGg6IDFweDsiLz48L2c+PGcgY2xhc3M9InkyIi8+PC9nPjxnIGNsYXNzPSJ6ZXJvbGluZWxheWVyIj48cGF0aCBjbGFzcz0ieXpsIHpsIGNyaXNwIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgwLDUzNSkiIGQ9Ik04MCwwaDk3Ny41OTk5OTk5OTk5OTk5IiBzdHlsZT0ic3Ryb2tlOiByZ2IoMjM1LCAyNDAsIDI0OCk7IHN0cm9rZS1vcGFjaXR5OiAxOyBzdHJva2Utd2lkdGg6IDJweDsiLz48cGF0aCBjbGFzcz0ieTJ6bCB6bCBjcmlzcCIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMCw1MzUpIiBkPSJNODAsMGg5NzcuNTk5OTk5OTk5OTk5OSIgc3R5bGU9InN0cm9rZTogcmdiKDIzNSwgMjQwLCAyNDgpOyBzdHJva2Utb3BhY2l0eTogMTsgc3Ryb2tlLXdpZHRoOiAycHg7Ii8+PC9nPjxnIGNsYXNzPSJsYXllci1iZXR3ZWVuIj48ZyBjbGFzcz0ic2hhcGVsYXllciIvPjxnIGNsYXNzPSJpbWFnZWxheWVyIi8+PC9nPjxwYXRoIGNsYXNzPSJ4bGluZXMtYmVsb3ciLz48cGF0aCBjbGFzcz0ieWxpbmVzLWJlbG93Ii8+PGcgY2xhc3M9Im92ZXJsaW5lcy1iZWxvdyI+PHBhdGggY2xhc3M9Inh5Mi14Ii8+PHBhdGggY2xhc3M9Inh5Mi15Ii8+PC9nPjxnIGNsYXNzPSJ4YXhpc2xheWVyLWJlbG93Ii8+PGcgY2xhc3M9InlheGlzbGF5ZXItYmVsb3ciLz48ZyBjbGFzcz0ib3ZlcmF4ZXMtYmVsb3ciPjxnIGNsYXNzPSJ4eTIteCIvPjxnIGNsYXNzPSJ4eTIteSIvPjwvZz48ZyBjbGFzcz0ib3ZlcnBsb3QiPjxnIGNsYXNzPSJ4eSIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoODAsMTAwKSIgY2xpcC1wYXRoPSJ1cmwoI2NsaXBlNjQxYzh4eXBsb3QpIj48ZyBjbGFzcz0iYmFybGF5ZXIgbWxheWVyIj48ZyBjbGFzcz0idHJhY2UgYmFycyIgc3R5bGU9Im9wYWNpdHk6IDE7Ij48ZyBjbGFzcz0icG9pbnRzIj48ZyBjbGFzcz0icG9pbnQiPjxwYXRoIGQ9Ik0xOS41NSw0MzVWMjEuNzVIMTc1Ljk3VjQzNVoiIHN0eWxlPSJ2ZWN0b3ItZWZmZWN0OiBub25lOyBvcGFjaXR5OiAxOyBzdHJva2Utd2lkdGg6IDAuNXB4OyBmaWxsOiByZ2IoOTksIDExMCwgMjUwKTsgZmlsbC1vcGFjaXR5OiAxOyBzdHJva2U6IHJnYigyNTUsIDI1NSwgMjU1KTsgc3Ryb2tlLW9wYWNpdHk6IDE7Ii8+PC9nPjxnIGNsYXNzPSJwb2ludCI+PHBhdGggZD0iTTIxNS4wNyw0MzVWMjM1LjI0SDM3MS40OVY0MzVaIiBzdHlsZT0idmVjdG9yLWVmZmVjdDogbm9uZTsgb3BhY2l0eTogMTsgc3Ryb2tlLXdpZHRoOiAwLjVweDsgZmlsbDogcmdiKDk5LCAxMTAsIDI1MCk7IGZpbGwtb3BhY2l0eTogMTsgc3Ryb2tlOiByZ2IoMjU1LCAyNTUsIDI1NSk7IHN0cm9rZS1vcGFjaXR5OiAxOyIvPjwvZz48ZyBjbGFzcz0icG9pbnQiPjxwYXRoIGQ9Ik00MTAuNTksNDM1VjM1Mi4zSDU2Ny4wMVY0MzVaIiBzdHlsZT0idmVjdG9yLWVmZmVjdDogbm9uZTsgb3BhY2l0eTogMTsgc3Ryb2tlLXdpZHRoOiAwLjVweDsgZmlsbDogcmdiKDk5LCAxMTAsIDI1MCk7IGZpbGwtb3BhY2l0eTogMTsgc3Ryb2tlOiByZ2IoMjU1LCAyNTUsIDI1NSk7IHN0cm9rZS1vcGFjaXR5OiAxOyIvPjwvZz48ZyBjbGFzcz0icG9pbnQiPjxwYXRoIGQ9Ik02MDYuMTEsNDM1VjM4OC42OEg3NjIuNTNWNDM1WiIgc3R5bGU9InZlY3Rvci1lZmZlY3Q6IG5vbmU7IG9wYWNpdHk6IDE7IHN0cm9rZS13aWR0aDogMC41cHg7IGZpbGw6IHJnYig5OSwgMTEwLCAyNTApOyBmaWxsLW9wYWNpdHk6IDE7IHN0cm9rZTogcmdiKDI1NSwgMjU1LCAyNTUpOyBzdHJva2Utb3BhY2l0eTogMTsiLz48L2c+PGcgY2xhc3M9InBvaW50Ij48cGF0aCBkPSJNODAxLjYzLDQzNVYzOTAuMDJIOTU4LjA1VjQzNVoiIHN0eWxlPSJ2ZWN0b3ItZWZmZWN0OiBub25lOyBvcGFjaXR5OiAxOyBzdHJva2Utd2lkdGg6IDAuNXB4OyBmaWxsOiByZ2IoOTksIDExMCwgMjUwKTsgZmlsbC1vcGFjaXR5OiAxOyBzdHJva2U6IHJnYigyNTUsIDI1NSwgMjU1KTsgc3Ryb2tlLW9wYWNpdHk6IDE7Ii8+PC9nPjwvZz48L2c+PC9nPjwvZz48ZyBjbGFzcz0ieHkyIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSg4MCwxMDApIiBjbGlwLXBhdGg9InVybCgjY2xpcGU2NDFjOHh5MnBsb3QpIj48ZyBjbGFzcz0ic2NhdHRlcmxheWVyIG1sYXllciI+PGcgY2xhc3M9InRyYWNlIHNjYXR0ZXIgdHJhY2U5NmI2M2MiIHN0eWxlPSJzdHJva2UtbWl0ZXJsaW1pdDogMjsgb3BhY2l0eTogMTsiPjxnIGNsYXNzPSJmaWxscyIvPjxnIGNsYXNzPSJlcnJvcmJhcnMiLz48ZyBjbGFzcz0ibGluZXMiPjxwYXRoIGNsYXNzPSJqcy1saW5lIiBkPSJNOTcuNzYsMjA2LjU5TDI5My4yOCw5Ni4xN0w0ODguOCw1MC40Nkw4NzkuODQsMCIgc3R5bGU9InZlY3Rvci1lZmZlY3Q6IG5vbmU7IGZpbGw6IG5vbmU7IHN0cm9rZTogcmdiKDIzOSwgODUsIDU5KTsgc3Ryb2tlLW9wYWNpdHk6IDE7IHN0cm9rZS13aWR0aDogMnB4OyBvcGFjaXR5OiAxOyIvPjwvZz48ZyBjbGFzcz0icG9pbnRzIj48cGF0aCBjbGFzcz0icG9pbnQiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDk3Ljc2LDIwNi41OSkiIGQ9Ik0zLDBBMywzIDAgMSwxIDAsLTNBMywzIDAgMCwxIDMsMFoiIHN0eWxlPSJvcGFjaXR5OiAxOyBzdHJva2Utd2lkdGg6IDBweDsgZmlsbDogcmdiKDIzOSwgODUsIDU5KTsgZmlsbC1vcGFjaXR5OiAxOyIvPjxwYXRoIGNsYXNzPSJwb2ludCIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjkzLjI4LDk2LjE3KSIgZD0iTTMsMEEzLDMgMCAxLDEgMCwtM0EzLDMgMCAwLDEgMywwWiIgc3R5bGU9Im9wYWNpdHk6IDE7IHN0cm9rZS13aWR0aDogMHB4OyBmaWxsOiByZ2IoMjM5LCA4NSwgNTkpOyBmaWxsLW9wYWNpdHk6IDE7Ii8+PHBhdGggY2xhc3M9InBvaW50IiB0cmFuc2Zvcm09InRyYW5zbGF0ZSg0ODguOCw1MC40NikiIGQ9Ik0zLDBBMywzIDAgMSwxIDAsLTNBMywzIDAgMCwxIDMsMFoiIHN0eWxlPSJvcGFjaXR5OiAxOyBzdHJva2Utd2lkdGg6IDBweDsgZmlsbDogcmdiKDIzOSwgODUsIDU5KTsgZmlsbC1vcGFjaXR5OiAxOyIvPjxwYXRoIGNsYXNzPSJwb2ludCIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNjg0LjMyLDI0Ljg2KSIgZD0iTTMsMEEzLDMgMCAxLDEgMCwtM0EzLDMgMCAwLDEgMywwWiIgc3R5bGU9Im9wYWNpdHk6IDE7IHN0cm9rZS13aWR0aDogMHB4OyBmaWxsOiByZ2IoMjM5LCA4NSwgNTkpOyBmaWxsLW9wYWNpdHk6IDE7Ii8+PHBhdGggY2xhc3M9InBvaW50IiB0cmFuc2Zvcm09InRyYW5zbGF0ZSg4NzkuODQsMCkiIGQ9Ik0zLDBBMywzIDAgMSwxIDAsLTNBMywzIDAgMCwxIDMsMFoiIHN0eWxlPSJvcGFjaXR5OiAxOyBzdHJva2Utd2lkdGg6IDBweDsgZmlsbDogcmdiKDIzOSwgODUsIDU5KTsgZmlsbC1vcGFjaXR5OiAxOyIvPjwvZz48ZyBjbGFzcz0idGV4dCIvPjwvZz48L2c+PC9nPjwvZz48ZyBjbGFzcz0iemVyb2xpbmVsYXllci1hYm92ZSIvPjxwYXRoIGNsYXNzPSJ4bGluZXMtYWJvdmUgY3Jpc3AiIGQ9Ik0wLDAiIHN0eWxlPSJmaWxsOiBub25lOyIvPjxwYXRoIGNsYXNzPSJ5bGluZXMtYWJvdmUgY3Jpc3AiIGQ9Ik0wLDAiIHN0eWxlPSJmaWxsOiBub25lOyIvPjxnIGNsYXNzPSJvdmVybGluZXMtYWJvdmUiPjxwYXRoIGNsYXNzPSJ4eTIteCBjcmlzcCIgZD0iTTAsMCIgc3R5bGU9ImZpbGw6IG5vbmU7Ii8+PHBhdGggY2xhc3M9Inh5Mi15IGNyaXNwIiBkPSJNMCwwIiBzdHlsZT0iZmlsbDogbm9uZTsiLz48L2c+PGcgY2xhc3M9InhheGlzbGF5ZXItYWJvdmUiPjxnIGNsYXNzPSJ4dGljayI+PHRleHQgdGV4dC1hbmNob3I9Im1pZGRsZSIgeD0iMCIgeT0iNTQ4IiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxNzcuNzYsMCkiIHN0eWxlPSJmb250LWZhbWlseTogJ09wZW4gU2FucycsIHZlcmRhbmEsIGFyaWFsLCBzYW5zLXNlcmlmOyBmb250LXNpemU6IDEycHg7IGZpbGw6IHJnYig0MiwgNjMsIDk1KTsgZmlsbC1vcGFjaXR5OiAxOyB3aGl0ZS1zcGFjZTogcHJlOyI+a3doX3Byb2R1Y3Rpb248L3RleHQ+PC9nPjxnIGNsYXNzPSJ4dGljayI+PHRleHQgdGV4dC1hbmNob3I9Im1pZGRsZSIgeD0iMCIgeT0iNTQ4IiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgzNzMuMjgsMCkiIHN0eWxlPSJmb250LWZhbWlseTogJ09wZW4gU2FucycsIHZlcmRhbmEsIGFyaWFsLCBzYW5zLXNlcmlmOyBmb250LXNpemU6IDEycHg7IGZpbGw6IHJnYig0MiwgNjMsIDk1KTsgZmlsbC1vcGFjaXR5OiAxOyB3aGl0ZS1zcGFjZTogcHJlOyI+a3doX2NoaWxsZXI8L3RleHQ+PC9nPjxnIGNsYXNzPSJ4dGljayI+PHRleHQgdGV4dC1hbmNob3I9Im1pZGRsZSIgeD0iMCIgeT0iNTQ4IiB0cmFuc2Zvcm09InRyYW5zbGF0ZSg1NjguOCwwKSIgc3R5bGU9ImZvbnQtZmFtaWx5OiAnT3BlbiBTYW5zJywgdmVyZGFuYSwgYXJpYWwsIHNhbnMtc2VyaWY7IGZvbnQtc2l6ZTogMTJweDsgZmlsbDogcmdiKDQyLCA2MywgOTUpOyBmaWxsLW9wYWNpdHk6IDE7IHdoaXRlLXNwYWNlOiBwcmU7Ij5rd2hfY29tcHJlc3NlZF9haXI8L3RleHQ+PC9nPjxnIGNsYXNzPSJ4dGljayI+PHRleHQgdGV4dC1hbmNob3I9Im1pZGRsZSIgeD0iMCIgeT0iNTQ4IiB0cmFuc2Zvcm09InRyYW5zbGF0ZSg3NjQuMzIsMCkiIHN0eWxlPSJmb250LWZhbWlseTogJ09wZW4gU2FucycsIHZlcmRhbmEsIGFyaWFsLCBzYW5zLXNlcmlmOyBmb250LXNpemU6IDEycHg7IGZpbGw6IHJnYig0MiwgNjMsIDk1KTsgZmlsbC1vcGFjaXR5OiAxOyB3aGl0ZS1zcGFjZTogcHJlOyI+a3doX290aGVyPC90ZXh0PjwvZz48ZyBjbGFzcz0ieHRpY2siPjx0ZXh0IHRleHQtYW5jaG9yPSJtaWRkbGUiIHg9IjAiIHk9IjU0OCIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoOTU5Ljg0LDApIiBzdHlsZT0iZm9udC1mYW1pbHk6ICdPcGVuIFNhbnMnLCB2ZXJkYW5hLCBhcmlhbCwgc2Fucy1zZXJpZjsgZm9udC1zaXplOiAxMnB4OyBmaWxsOiByZ2IoNDIsIDYzLCA5NSk7IGZpbGwtb3BhY2l0eTogMTsgd2hpdGUtc3BhY2U6IHByZTsiPmt3aF9saWdodGluZzwvdGV4dD48L2c+PC9nPjxnIGNsYXNzPSJ5YXhpc2xheWVyLWFib3ZlIj48ZyBjbGFzcz0ieXRpY2siPjx0ZXh0IHRleHQtYW5jaG9yPSJlbmQiIHg9Ijc5IiB5PSI0LjE5OTk5OTk5OTk5OTk5OSIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMCw1MzUpIiBzdHlsZT0iZm9udC1mYW1pbHk6ICdPcGVuIFNhbnMnLCB2ZXJkYW5hLCBhcmlhbCwgc2Fucy1zZXJpZjsgZm9udC1zaXplOiAxMnB4OyBmaWxsOiByZ2IoNDIsIDYzLCA5NSk7IGZpbGwtb3BhY2l0eTogMTsgd2hpdGUtc3BhY2U6IHByZTsiPjA8L3RleHQ+PC9nPjxnIGNsYXNzPSJ5dGljayI+PHRleHQgdGV4dC1hbmNob3I9ImVuZCIgeD0iNzkiIHk9IjQuMTk5OTk5OTk5OTk5OTk5IiBzdHlsZT0iZm9udC1mYW1pbHk6ICdPcGVuIFNhbnMnLCB2ZXJkYW5hLCBhcmlhbCwgc2Fucy1zZXJpZjsgZm9udC1zaXplOiAxMnB4OyBmaWxsOiByZ2IoNDIsIDYzLCA5NSk7IGZpbGwtb3BhY2l0eTogMTsgd2hpdGUtc3BhY2U6IHByZTsiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAsNDQ3LjU3KSI+MC41TTwvdGV4dD48L2c+PGcgY2xhc3M9Inl0aWNrIj48dGV4dCB0ZXh0LWFuY2hvcj0iZW5kIiB4PSI3OSIgeT0iNC4xOTk5OTk5OTk5OTk5OTkiIHN0eWxlPSJmb250LWZhbWlseTogJ09wZW4gU2FucycsIHZlcmRhbmEsIGFyaWFsLCBzYW5zLXNlcmlmOyBmb250LXNpemU6IDEycHg7IGZpbGw6IHJnYig0MiwgNjMsIDk1KTsgZmlsbC1vcGFjaXR5OiAxOyB3aGl0ZS1zcGFjZTogcHJlOyIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMCwzNjAuMTMpIj4xTTwvdGV4dD48L2c+PGcgY2xhc3M9Inl0aWNrIj48dGV4dCB0ZXh0LWFuY2hvcj0iZW5kIiB4PSI3OSIgeT0iNC4xOTk5OTk5OTk5OTk5OTkiIHN0eWxlPSJmb250LWZhbWlseTogJ09wZW4gU2FucycsIHZlcmRhbmEsIGFyaWFsLCBzYW5zLXNlcmlmOyBmb250LXNpemU6IDEycHg7IGZpbGw6IHJnYig0MiwgNjMsIDk1KTsgZmlsbC1vcGFjaXR5OiAxOyB3aGl0ZS1zcGFjZTogcHJlOyIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMCwyNzIuNykiPjEuNU08L3RleHQ+PC9nPjxnIGNsYXNzPSJ5dGljayI+PHRleHQgdGV4dC1hbmNob3I9ImVuZCIgeD0iNzkiIHk9IjQuMTk5OTk5OTk5OTk5OTk5IiBzdHlsZT0iZm9udC1mYW1pbHk6ICdPcGVuIFNhbnMnLCB2ZXJkYW5hLCBhcmlhbCwgc2Fucy1zZXJpZjsgZm9udC1zaXplOiAxMnB4OyBmaWxsOiByZ2IoNDIsIDYzLCA5NSk7IGZpbGwtb3BhY2l0eTogMTsgd2hpdGUtc3BhY2U6IHByZTsiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAsMTg1LjI2KSI+Mk08L3RleHQ+PC9nPjwvZz48ZyBjbGFzcz0ib3ZlcmF4ZXMtYWJvdmUiPjxnIGNsYXNzPSJ4eTIteCIvPjxnIGNsYXNzPSJ4eTIteSI+PGcgY2xhc3M9InkydGljayI+PHRleHQgdGV4dC1hbmNob3I9InN0YXJ0IiB4PSIxMDU4LjYiIHk9IjQuMTk5OTk5OTk5OTk5OTk5IiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgwLDUzNSkiIHN0eWxlPSJmb250LWZhbWlseTogJ09wZW4gU2FucycsIHZlcmRhbmEsIGFyaWFsLCBzYW5zLXNlcmlmOyBmb250LXNpemU6IDEycHg7IGZpbGw6IHJnYig0MiwgNjMsIDk1KTsgZmlsbC1vcGFjaXR5OiAxOyB3aGl0ZS1zcGFjZTogcHJlOyI+MDwvdGV4dD48L2c+PGcgY2xhc3M9InkydGljayI+PHRleHQgdGV4dC1hbmNob3I9InN0YXJ0IiB4PSIxMDU4LjYiIHk9IjQuMTk5OTk5OTk5OTk5OTk5IiBzdHlsZT0iZm9udC1mYW1pbHk6ICdPcGVuIFNhbnMnLCB2ZXJkYW5hLCBhcmlhbCwgc2Fucy1zZXJpZjsgZm9udC1zaXplOiAxMnB4OyBmaWxsOiByZ2IoNDIsIDYzLCA5NSk7IGZpbGwtb3BhY2l0eTogMTsgd2hpdGUtc3BhY2U6IHByZTsiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAsNDQ3LjU3KSI+MjAuMTwvdGV4dD48L2c+PGcgY2xhc3M9InkydGljayI+PHRleHQgdGV4dC1hbmNob3I9InN0YXJ0IiB4PSIxMDU4LjYiIHk9IjQuMTk5OTk5OTk5OTk5OTk5IiBzdHlsZT0iZm9udC1mYW1pbHk6ICdPcGVuIFNhbnMnLCB2ZXJkYW5hLCBhcmlhbCwgc2Fucy1zZXJpZjsgZm9udC1zaXplOiAxMnB4OyBmaWxsOiByZ2IoNDIsIDYzLCA5NSk7IGZpbGwtb3BhY2l0eTogMTsgd2hpdGUtc3BhY2U6IHByZTsiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAsMzYwLjEzKSI+NDAuMjwvdGV4dD48L2c+PGcgY2xhc3M9InkydGljayI+PHRleHQgdGV4dC1hbmNob3I9InN0YXJ0IiB4PSIxMDU4LjYiIHk9IjQuMTk5OTk5OTk5OTk5OTk5IiBzdHlsZT0iZm9udC1mYW1pbHk6ICdPcGVuIFNhbnMnLCB2ZXJkYW5hLCBhcmlhbCwgc2Fucy1zZXJpZjsgZm9udC1zaXplOiAxMnB4OyBmaWxsOiByZ2IoNDIsIDYzLCA5NSk7IGZpbGwtb3BhY2l0eTogMTsgd2hpdGUtc3BhY2U6IHByZTsiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAsMjcyLjcpIj42MC4zPC90ZXh0PjwvZz48ZyBjbGFzcz0ieTJ0aWNrIj48dGV4dCB0ZXh0LWFuY2hvcj0ic3RhcnQiIHg9IjEwNTguNiIgeT0iNC4xOTk5OTk5OTk5OTk5OTkiIHN0eWxlPSJmb250LWZhbWlseTogJ09wZW4gU2FucycsIHZlcmRhbmEsIGFyaWFsLCBzYW5zLXNlcmlmOyBmb250LXNpemU6IDEycHg7IGZpbGw6IHJnYig0MiwgNjMsIDk1KTsgZmlsbC1vcGFjaXR5OiAxOyB3aGl0ZS1zcGFjZTogcHJlOyIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMCwxODUuMjYpIj44MC40PC90ZXh0PjwvZz48L2c+PC9nPjwvZz48ZyBjbGFzcz0ic3VicGxvdCB4eTIiLz48L2c+PGcgY2xhc3M9InBvbGFybGF5ZXIiLz48ZyBjbGFzcz0ic21pdGhsYXllciIvPjxnIGNsYXNzPSJ0ZXJuYXJ5bGF5ZXIiLz48ZyBjbGFzcz0iZ2VvbGF5ZXIiLz48ZyBjbGFzcz0iZnVubmVsYXJlYWxheWVyIi8+PGcgY2xhc3M9InBpZWxheWVyIi8+PGcgY2xhc3M9ImljaWNsZWxheWVyIi8+PGcgY2xhc3M9InRyZWVtYXBsYXllciIvPjxnIGNsYXNzPSJzdW5idXJzdGxheWVyIi8+PGcgY2xhc3M9ImdsaW1hZ2VzIi8+PGRlZnMgaWQ9InRvcGRlZnMtZTY0MWM4Ij48ZyBjbGFzcz0iY2xpcHMiLz48Y2xpcFBhdGggaWQ9ImxlZ2VuZGU2NDFjOCI+PHJlY3Qgd2lkdGg9IjI3MCIgaGVpZ2h0PSIyOSIgeD0iMCIgeT0iMCIvPjwvY2xpcFBhdGg+PC9kZWZzPjxnIGNsYXNzPSJsYXllci1hYm92ZSI+PGcgY2xhc3M9ImltYWdlbGF5ZXIiLz48ZyBjbGFzcz0ic2hhcGVsYXllciIvPjwvZz48ZyBjbGFzcz0iaW5mb2xheWVyIj48ZyBjbGFzcz0ibGVnZW5kIiBwb2ludGVyLWV2ZW50cz0iYWxsIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSg4MCw1NzguNSkiPjxyZWN0IGNsYXNzPSJiZyIgc2hhcGUtcmVuZGVyaW5nPSJjcmlzcEVkZ2VzIiBzdHlsZT0ic3Ryb2tlOiByZ2IoNjgsIDY4LCA2OCk7IHN0cm9rZS1vcGFjaXR5OiAxOyBmaWxsOiByZ2IoMjU1LCAyNTUsIDI1NSk7IGZpbGwtb3BhY2l0eTogMTsgc3Ryb2tlLXdpZHRoOiAwcHg7IiB3aWR0aD0iMjcwIiBoZWlnaHQ9IjI5IiB4PSIwIiB5PSIwIi8+PGcgY2xhc3M9InNjcm9sbGJveCIgdHJhbnNmb3JtPSIiIGNsaXAtcGF0aD0idXJsKCNsZWdlbmRlNjQxYzgpIj48ZyBjbGFzcz0iZ3JvdXBzIj48ZyBjbGFzcz0idHJhY2VzIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgwLDE0LjUpIiBzdHlsZT0ib3BhY2l0eTogMTsiPjx0ZXh0IGNsYXNzPSJsZWdlbmR0ZXh0IiB0ZXh0LWFuY2hvcj0ic3RhcnQiIHg9IjQwIiB5PSI0LjY4MDAwMDAwMDAwMDAwMSIgc3R5bGU9ImZvbnQtZmFtaWx5OiAnT3BlbiBTYW5zJywgdmVyZGFuYSwgYXJpYWwsIHNhbnMtc2VyaWY7IGZvbnQtc2l6ZTogMTJweDsgZmlsbDogcmdiKDQyLCA2MywgOTUpOyBmaWxsLW9wYWNpdHk6IDE7IHdoaXRlLXNwYWNlOiBwcmU7Ij7EkGnhu4duIG7Eg25nIChrV2gpPC90ZXh0PjxnIGNsYXNzPSJsYXllcnMiIHN0eWxlPSJvcGFjaXR5OiAxOyI+PGcgY2xhc3M9ImxlZ2VuZGZpbGwiLz48ZyBjbGFzcz0ibGVnZW5kbGluZXMiLz48ZyBjbGFzcz0ibGVnZW5kc3ltYm9scyI+PGcgY2xhc3M9ImxlZ2VuZHBvaW50cyI+PHBhdGggY2xhc3M9ImxlZ2VuZHVuZGVmaW5lZCIgZD0iTTYsNkgtNlYtNkg2WiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjAsMCkiIHN0eWxlPSJzdHJva2Utd2lkdGg6IDAuNXB4OyBmaWxsOiByZ2IoOTksIDExMCwgMjUwKTsgZmlsbC1vcGFjaXR5OiAxOyBzdHJva2U6IHJnYigyNTUsIDI1NSwgMjU1KTsgc3Ryb2tlLW9wYWNpdHk6IDE7Ii8+PC9nPjwvZz48L2c+PHJlY3QgY2xhc3M9ImxlZ2VuZHRvZ2dsZSIgeD0iMCIgeT0iLTkuNSIgd2lkdGg9IjE0Ni42MDkzNzUiIGhlaWdodD0iMTkiIHN0eWxlPSJmaWxsOiByZ2IoMCwgMCwgMCk7IGZpbGwtb3BhY2l0eTogMDsiLz48L2c+PGcgY2xhc3M9InRyYWNlcyIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTQ5LjEwOTM3NSwxNC41KSIgc3R5bGU9Im9wYWNpdHk6IDE7Ij48dGV4dCBjbGFzcz0ibGVnZW5kdGV4dCIgdGV4dC1hbmNob3I9InN0YXJ0IiB4PSI0MCIgeT0iNC42ODAwMDAwMDAwMDAwMDEiIHN0eWxlPSJmb250LWZhbWlseTogJ09wZW4gU2FucycsIHZlcmRhbmEsIGFyaWFsLCBzYW5zLXNlcmlmOyBmb250LXNpemU6IDEycHg7IGZpbGw6IHJnYig0MiwgNjMsIDk1KTsgZmlsbC1vcGFjaXR5OiAxOyB3aGl0ZS1zcGFjZTogcHJlOyI+VMOtY2ggbMWpeSAoJSk8L3RleHQ+PGcgY2xhc3M9ImxheWVycyIgc3R5bGU9Im9wYWNpdHk6IDE7Ij48ZyBjbGFzcz0ibGVnZW5kZmlsbCIvPjxnIGNsYXNzPSJsZWdlbmRsaW5lcyI+PHBhdGggY2xhc3M9ImpzLWxpbmUiIGQ9Ik01LDBoMzAiIHN0eWxlPSJmaWxsOiBub25lOyBzdHJva2U6IHJnYigyMzksIDg1LCA1OSk7IHN0cm9rZS1vcGFjaXR5OiAxOyBzdHJva2Utd2lkdGg6IDJweDsiLz48L2c+PGcgY2xhc3M9ImxlZ2VuZHN5bWJvbHMiPjxnIGNsYXNzPSJsZWdlbmRwb2ludHMiPjxwYXRoIGNsYXNzPSJzY2F0dGVycHRzIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyMCwwKSIgZD0iTTMsMEEzLDMgMCAxLDEgMCwtM0EzLDMgMCAwLDEgMywwWiIgc3R5bGU9Im9wYWNpdHk6IDE7IHN0cm9rZS13aWR0aDogMHB4OyBmaWxsOiByZ2IoMjM5LCA4NSwgNTkpOyBmaWxsLW9wYWNpdHk6IDE7Ii8+PC9nPjwvZz48L2c+PHJlY3QgY2xhc3M9ImxlZ2VuZHRvZ2dsZSIgeD0iMCIgeT0iLTkuNSIgd2lkdGg9IjExOC4yODEyNSIgaGVpZ2h0PSIxOSIgc3R5bGU9ImZpbGw6IHJnYigwLCAwLCAwKTsgZmlsbC1vcGFjaXR5OiAwOyIvPjwvZz48L2c+PC9nPjxyZWN0IGNsYXNzPSJzY3JvbGxiYXIiIHJ4PSIyMCIgcnk9IjMiIHdpZHRoPSIwIiBoZWlnaHQ9IjAiIHN0eWxlPSJmaWxsOiByZ2IoMTI4LCAxMzksIDE2NCk7IGZpbGwtb3BhY2l0eTogMTsiIHg9IjAiIHk9IjAiLz48L2c+PGcgY2xhc3M9ImctZ3RpdGxlIj48dGV4dCBjbGFzcz0iZ3RpdGxlIiB4PSI2MCIgeT0iNTAiIHRleHQtYW5jaG9yPSJzdGFydCIgZHk9IjBlbSIgc3R5bGU9Im9wYWNpdHk6IDE7IGZvbnQtZmFtaWx5OiAnT3BlbiBTYW5zJywgdmVyZGFuYSwgYXJpYWwsIHNhbnMtc2VyaWY7IGZvbnQtc2l6ZTogMTdweDsgZmlsbDogcmdiKDQyLCA2MywgOTUpOyBmaWxsLW9wYWNpdHk6IDE7IHdoaXRlLXNwYWNlOiBwcmU7Ij5QYXJldG8gU0VVPC90ZXh0PjwvZz48ZyBjbGFzcz0iZy15dGl0bGUiPjx0ZXh0IGNsYXNzPSJ5dGl0bGUiIHRyYW5zZm9ybT0icm90YXRlKC05MCwyOS44NSwzMTcuNSkiIHg9IjI5Ljg1IiB5PSIzMTcuNSIgdGV4dC1hbmNob3I9Im1pZGRsZSIgc3R5bGU9Im9wYWNpdHk6IDE7IGZvbnQtZmFtaWx5OiAnT3BlbiBTYW5zJywgdmVyZGFuYSwgYXJpYWwsIHNhbnMtc2VyaWY7IGZvbnQtc2l6ZTogMTRweDsgZmlsbDogcmdiKDQyLCA2MywgOTUpOyBmaWxsLW9wYWNpdHk6IDE7IHdoaXRlLXNwYWNlOiBwcmU7Ij5rV2g8L3RleHQ+PC9nPjxnIGNsYXNzPSJnLXh0aXRsZSIvPjxnIGNsYXNzPSJnLXkydGl0bGUiPjx0ZXh0IGNsYXNzPSJ5MnRpdGxlIiB0cmFuc2Zvcm09InJvdGF0ZSgtOTAsMTExMC41MjI2NTYyNSwzMTcuNSkiIHg9IjExMTAuNTIyNjU2MjUiIHk9IjMxNy41IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBzdHlsZT0ib3BhY2l0eTogMTsgZm9udC1mYW1pbHk6ICdPcGVuIFNhbnMnLCB2ZXJkYW5hLCBhcmlhbCwgc2Fucy1zZXJpZjsgZm9udC1zaXplOiAxNHB4OyBmaWxsOiByZ2IoNDIsIDYzLCA5NSk7IGZpbGwtb3BhY2l0eTogMTsgd2hpdGUtc3BhY2U6IHByZTsiPlTDrWNoIGzFqXkgKCUpPC90ZXh0PjwvZz48L2c+PC9zdmc+" alt="Biểu đồ Pareto SEU"><figcaption>Pareto phụ tải theo điện năng và tỷ trọng tích lũy.</figcaption></figure>
+  
+  <figure><img src="data:image/svg+xml;base64,PHN2ZyBjbGFzcz0ibWFpbi1zdmciIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgeG1sbnM6eGxpbms9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkveGxpbmsiIHdpZHRoPSIxMjAwIiBoZWlnaHQ9IjYyMCIgc3R5bGU9IiIgdmlld0JveD0iMCAwIDEyMDAgNjIwIj48cmVjdCB4PSIwIiB5PSIwIiB3aWR0aD0iMTIwMCIgaGVpZ2h0PSI2MjAiIHN0eWxlPSJmaWxsOiByZ2IoMjU1LCAyNTUsIDI1NSk7IGZpbGwtb3BhY2l0eTogMTsiLz48ZGVmcyBpZD0iZGVmcy02MTQ4MDgiPjxnIGNsYXNzPSJjbGlwcyI+PGNsaXBQYXRoIGlkPSJjbGlwNjE0ODA4eHlwbG90IiBjbGFzcz0icGxvdGNsaXAiPjxyZWN0IHdpZHRoPSIxMDQwIiBoZWlnaHQ9IjQ0MCIvPjwvY2xpcFBhdGg+PGNsaXBQYXRoIGNsYXNzPSJheGVzY2xpcCIgaWQ9ImNsaXA2MTQ4MDh4Ij48cmVjdCB4PSI4MCIgeT0iMCIgd2lkdGg9IjEwNDAiIGhlaWdodD0iNjIwIi8+PC9jbGlwUGF0aD48Y2xpcFBhdGggY2xhc3M9ImF4ZXNjbGlwIiBpZD0iY2xpcDYxNDgwOHkiPjxyZWN0IHg9IjAiIHk9IjEwMCIgd2lkdGg9IjEyMDAiIGhlaWdodD0iNDQwIi8+PC9jbGlwUGF0aD48Y2xpcFBhdGggY2xhc3M9ImF4ZXNjbGlwIiBpZD0iY2xpcDYxNDgwOHh5Ij48cmVjdCB4PSI4MCIgeT0iMTAwIiB3aWR0aD0iMTA0MCIgaGVpZ2h0PSI0NDAiLz48L2NsaXBQYXRoPjwvZz48ZyBjbGFzcz0iZ3JhZGllbnRzIi8+PGcgY2xhc3M9InBhdHRlcm5zIi8+PC9kZWZzPjxnIGNsYXNzPSJiZ2xheWVyIi8+PGcgY2xhc3M9ImxheWVyLWJlbG93Ij48ZyBjbGFzcz0iaW1hZ2VsYXllciIvPjxnIGNsYXNzPSJzaGFwZWxheWVyIi8+PC9nPjxnIGNsYXNzPSJjYXJ0ZXNpYW5sYXllciI+PGcgY2xhc3M9InN1YnBsb3QgeHkiPjxnIGNsYXNzPSJsYXllci1zdWJwbG90Ij48ZyBjbGFzcz0ic2hhcGVsYXllciIvPjxnIGNsYXNzPSJpbWFnZWxheWVyIi8+PC9nPjxnIGNsYXNzPSJtaW5vci1ncmlkbGF5ZXIiPjxnIGNsYXNzPSJ4Ii8+PGcgY2xhc3M9InkiLz48L2c+PGcgY2xhc3M9ImdyaWRsYXllciI+PGcgY2xhc3M9IngiLz48ZyBjbGFzcz0ieSI+PHBhdGggY2xhc3M9InlncmlkIGNyaXNwIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgwLDQ2OC41NykiIGQ9Ik04MCwwaDEwNDAiIHN0eWxlPSJzdHJva2U6IHJnYigyMzUsIDI0MCwgMjQ4KTsgc3Ryb2tlLW9wYWNpdHk6IDE7IHN0cm9rZS13aWR0aDogMXB4OyIvPjxwYXRoIGNsYXNzPSJ5Z3JpZCBjcmlzcCIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMCwzOTcuMTQpIiBkPSJNODAsMGgxMDQwIiBzdHlsZT0ic3Ryb2tlOiByZ2IoMjM1LCAyNDAsIDI0OCk7IHN0cm9rZS1vcGFjaXR5OiAxOyBzdHJva2Utd2lkdGg6IDFweDsiLz48cGF0aCBjbGFzcz0ieWdyaWQgY3Jpc3AiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAsMzI1LjcpIiBkPSJNODAsMGgxMDQwIiBzdHlsZT0ic3Ryb2tlOiByZ2IoMjM1LCAyNDAsIDI0OCk7IHN0cm9rZS1vcGFjaXR5OiAxOyBzdHJva2Utd2lkdGg6IDFweDsiLz48cGF0aCBjbGFzcz0ieWdyaWQgY3Jpc3AiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAsMjU0LjI3KSIgZD0iTTgwLDBoMTA0MCIgc3R5bGU9InN0cm9rZTogcmdiKDIzNSwgMjQwLCAyNDgpOyBzdHJva2Utb3BhY2l0eTogMTsgc3Ryb2tlLXdpZHRoOiAxcHg7Ii8+PHBhdGggY2xhc3M9InlncmlkIGNyaXNwIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgwLDE4Mi44NCkiIGQ9Ik04MCwwaDEwNDAiIHN0eWxlPSJzdHJva2U6IHJnYigyMzUsIDI0MCwgMjQ4KTsgc3Ryb2tlLW9wYWNpdHk6IDE7IHN0cm9rZS13aWR0aDogMXB4OyIvPjxwYXRoIGNsYXNzPSJ5Z3JpZCBjcmlzcCIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMCwxMTEuNDEpIiBkPSJNODAsMGgxMDQwIiBzdHlsZT0ic3Ryb2tlOiByZ2IoMjM1LCAyNDAsIDI0OCk7IHN0cm9rZS1vcGFjaXR5OiAxOyBzdHJva2Utd2lkdGg6IDFweDsiLz48L2c+PC9nPjxnIGNsYXNzPSJ6ZXJvbGluZWxheWVyIj48cGF0aCBjbGFzcz0ieXpsIHpsIGNyaXNwIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgwLDU0MCkiIGQ9Ik04MCwwaDEwNDAiIHN0eWxlPSJzdHJva2U6IHJnYigyMzUsIDI0MCwgMjQ4KTsgc3Ryb2tlLW9wYWNpdHk6IDE7IHN0cm9rZS13aWR0aDogMnB4OyIvPjwvZz48ZyBjbGFzcz0ibGF5ZXItYmV0d2VlbiI+PGcgY2xhc3M9InNoYXBlbGF5ZXIiLz48ZyBjbGFzcz0iaW1hZ2VsYXllciIvPjwvZz48cGF0aCBjbGFzcz0ieGxpbmVzLWJlbG93Ii8+PHBhdGggY2xhc3M9InlsaW5lcy1iZWxvdyIvPjxnIGNsYXNzPSJvdmVybGluZXMtYmVsb3ciLz48ZyBjbGFzcz0ieGF4aXNsYXllci1iZWxvdyIvPjxnIGNsYXNzPSJ5YXhpc2xheWVyLWJlbG93Ii8+PGcgY2xhc3M9Im92ZXJheGVzLWJlbG93Ii8+PGcgY2xhc3M9Im92ZXJwbG90Ij48ZyBjbGFzcz0ieHkiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDgwLDEwMCkiIGNsaXAtcGF0aD0idXJsKCNjbGlwNjE0ODA4eHlwbG90KSI+PGcgY2xhc3M9ImJhcmxheWVyIG1sYXllciI+PGcgY2xhc3M9InRyYWNlIGJhcnMiIHN0eWxlPSJvcGFjaXR5OiAxOyI+PGcgY2xhc3M9InBvaW50cyI+PGcgY2xhc3M9InBvaW50Ij48cGF0aCBkPSJNNTIsNDQwVjIySDQ2OFY0NDBaIiBzdHlsZT0idmVjdG9yLWVmZmVjdDogbm9uZTsgb3BhY2l0eTogMTsgc3Ryb2tlLXdpZHRoOiAwLjVweDsgZmlsbDogcmdiKDIwLCAxMzgsIDEyMSk7IGZpbGwtb3BhY2l0eTogMTsgc3Ryb2tlOiByZ2IoMjU1LCAyNTUsIDI1NSk7IHN0cm9rZS1vcGFjaXR5OiAxOyIvPjwvZz48ZyBjbGFzcz0icG9pbnQiPjxwYXRoIGQ9Ik01NzIsNDQwVjIyLjQ4SDk4OFY0NDBaIiBzdHlsZT0idmVjdG9yLWVmZmVjdDogbm9uZTsgb3BhY2l0eTogMTsgc3Ryb2tlLXdpZHRoOiAwLjVweDsgZmlsbDogcmdiKDIzMiwgMTU1LCA2MCk7IGZpbGwtb3BhY2l0eTogMTsgc3Ryb2tlOiByZ2IoMjU1LCAyNTUsIDI1NSk7IHN0cm9rZS1vcGFjaXR5OiAxOyIvPjwvZz48L2c+PC9nPjwvZz48L2c+PC9nPjxnIGNsYXNzPSJ6ZXJvbGluZWxheWVyLWFib3ZlIi8+PHBhdGggY2xhc3M9InhsaW5lcy1hYm92ZSBjcmlzcCIgZD0iTTAsMCIgc3R5bGU9ImZpbGw6IG5vbmU7Ii8+PHBhdGggY2xhc3M9InlsaW5lcy1hYm92ZSBjcmlzcCIgZD0iTTAsMCIgc3R5bGU9ImZpbGw6IG5vbmU7Ii8+PGcgY2xhc3M9Im92ZXJsaW5lcy1hYm92ZSIvPjxnIGNsYXNzPSJ4YXhpc2xheWVyLWFib3ZlIj48ZyBjbGFzcz0ieHRpY2siPjx0ZXh0IHRleHQtYW5jaG9yPSJtaWRkbGUiIHg9IjAiIHk9IjU1MyIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMzQwLDApIiBzdHlsZT0iZm9udC1mYW1pbHk6ICdPcGVuIFNhbnMnLCB2ZXJkYW5hLCBhcmlhbCwgc2Fucy1zZXJpZjsgZm9udC1zaXplOiAxMnB4OyBmaWxsOiByZ2IoNDIsIDYzLCA5NSk7IGZpbGwtb3BhY2l0eTogMTsgd2hpdGUtc3BhY2U6IHByZTsiPsSQaeG7h24gxJFvPC90ZXh0PjwvZz48ZyBjbGFzcz0ieHRpY2siPjx0ZXh0IHRleHQtYW5jaG9yPSJtaWRkbGUiIHg9IjAiIHk9IjU1MyIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoODYwLDApIiBzdHlsZT0iZm9udC1mYW1pbHk6ICdPcGVuIFNhbnMnLCB2ZXJkYW5hLCBhcmlhbCwgc2Fucy1zZXJpZjsgZm9udC1zaXplOiAxMnB4OyBmaWxsOiByZ2IoNDIsIDYzLCA5NSk7IGZpbGwtb3BhY2l0eTogMTsgd2hpdGUtc3BhY2U6IHByZTsiPsSQxrDhu51uZyBjxqEgc+G7nyBjaHXhuqluIGjDs2E8L3RleHQ+PC9nPjwvZz48ZyBjbGFzcz0ieWF4aXNsYXllci1hYm92ZSI+PGcgY2xhc3M9Inl0aWNrIj48dGV4dCB0ZXh0LWFuY2hvcj0iZW5kIiB4PSI3OSIgeT0iNC4xOTk5OTk5OTk5OTk5OTkiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAsNTQwKSIgc3R5bGU9ImZvbnQtZmFtaWx5OiAnT3BlbiBTYW5zJywgdmVyZGFuYSwgYXJpYWwsIHNhbnMtc2VyaWY7IGZvbnQtc2l6ZTogMTJweDsgZmlsbDogcmdiKDQyLCA2MywgOTUpOyBmaWxsLW9wYWNpdHk6IDE7IHdoaXRlLXNwYWNlOiBwcmU7Ij4wPC90ZXh0PjwvZz48ZyBjbGFzcz0ieXRpY2siPjx0ZXh0IHRleHQtYW5jaG9yPSJlbmQiIHg9Ijc5IiB5PSI0LjE5OTk5OTk5OTk5OTk5OSIgc3R5bGU9ImZvbnQtZmFtaWx5OiAnT3BlbiBTYW5zJywgdmVyZGFuYSwgYXJpYWwsIHNhbnMtc2VyaWY7IGZvbnQtc2l6ZTogMTJweDsgZmlsbDogcmdiKDQyLCA2MywgOTUpOyBmaWxsLW9wYWNpdHk6IDE7IHdoaXRlLXNwYWNlOiBwcmU7IiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgwLDQ2OC41NykiPjAuMk08L3RleHQ+PC9nPjxnIGNsYXNzPSJ5dGljayI+PHRleHQgdGV4dC1hbmNob3I9ImVuZCIgeD0iNzkiIHk9IjQuMTk5OTk5OTk5OTk5OTk5IiBzdHlsZT0iZm9udC1mYW1pbHk6ICdPcGVuIFNhbnMnLCB2ZXJkYW5hLCBhcmlhbCwgc2Fucy1zZXJpZjsgZm9udC1zaXplOiAxMnB4OyBmaWxsOiByZ2IoNDIsIDYzLCA5NSk7IGZpbGwtb3BhY2l0eTogMTsgd2hpdGUtc3BhY2U6IHByZTsiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAsMzk3LjE0KSI+MC40TTwvdGV4dD48L2c+PGcgY2xhc3M9Inl0aWNrIj48dGV4dCB0ZXh0LWFuY2hvcj0iZW5kIiB4PSI3OSIgeT0iNC4xOTk5OTk5OTk5OTk5OTkiIHN0eWxlPSJmb250LWZhbWlseTogJ09wZW4gU2FucycsIHZlcmRhbmEsIGFyaWFsLCBzYW5zLXNlcmlmOyBmb250LXNpemU6IDEycHg7IGZpbGw6IHJnYig0MiwgNjMsIDk1KTsgZmlsbC1vcGFjaXR5OiAxOyB3aGl0ZS1zcGFjZTogcHJlOyIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMCwzMjUuNykiPjAuNk08L3RleHQ+PC9nPjxnIGNsYXNzPSJ5dGljayI+PHRleHQgdGV4dC1hbmNob3I9ImVuZCIgeD0iNzkiIHk9IjQuMTk5OTk5OTk5OTk5OTk5IiBzdHlsZT0iZm9udC1mYW1pbHk6ICdPcGVuIFNhbnMnLCB2ZXJkYW5hLCBhcmlhbCwgc2Fucy1zZXJpZjsgZm9udC1zaXplOiAxMnB4OyBmaWxsOiByZ2IoNDIsIDYzLCA5NSk7IGZpbGwtb3BhY2l0eTogMTsgd2hpdGUtc3BhY2U6IHByZTsiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAsMjU0LjI3KSI+MC44TTwvdGV4dD48L2c+PGcgY2xhc3M9Inl0aWNrIj48dGV4dCB0ZXh0LWFuY2hvcj0iZW5kIiB4PSI3OSIgeT0iNC4xOTk5OTk5OTk5OTk5OTkiIHN0eWxlPSJmb250LWZhbWlseTogJ09wZW4gU2FucycsIHZlcmRhbmEsIGFyaWFsLCBzYW5zLXNlcmlmOyBmb250LXNpemU6IDEycHg7IGZpbGw6IHJnYig0MiwgNjMsIDk1KTsgZmlsbC1vcGFjaXR5OiAxOyB3aGl0ZS1zcGFjZTogcHJlOyIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMCwxODIuODQpIj4xTTwvdGV4dD48L2c+PGcgY2xhc3M9Inl0aWNrIj48dGV4dCB0ZXh0LWFuY2hvcj0iZW5kIiB4PSI3OSIgeT0iNC4xOTk5OTk5OTk5OTk5OTkiIHN0eWxlPSJmb250LWZhbWlseTogJ09wZW4gU2FucycsIHZlcmRhbmEsIGFyaWFsLCBzYW5zLXNlcmlmOyBmb250LXNpemU6IDEycHg7IGZpbGw6IHJnYig0MiwgNjMsIDk1KTsgZmlsbC1vcGFjaXR5OiAxOyB3aGl0ZS1zcGFjZTogcHJlOyIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMCwxMTEuNDEpIj4xLjJNPC90ZXh0PjwvZz48L2c+PGcgY2xhc3M9Im92ZXJheGVzLWFib3ZlIi8+PC9nPjwvZz48ZyBjbGFzcz0icG9sYXJsYXllciIvPjxnIGNsYXNzPSJzbWl0aGxheWVyIi8+PGcgY2xhc3M9InRlcm5hcnlsYXllciIvPjxnIGNsYXNzPSJnZW9sYXllciIvPjxnIGNsYXNzPSJmdW5uZWxhcmVhbGF5ZXIiLz48ZyBjbGFzcz0icGllbGF5ZXIiLz48ZyBjbGFzcz0iaWNpY2xlbGF5ZXIiLz48ZyBjbGFzcz0idHJlZW1hcGxheWVyIi8+PGcgY2xhc3M9InN1bmJ1cnN0bGF5ZXIiLz48ZyBjbGFzcz0iZ2xpbWFnZXMiLz48ZGVmcyBpZD0idG9wZGVmcy02MTQ4MDgiPjxnIGNsYXNzPSJjbGlwcyIvPjwvZGVmcz48ZyBjbGFzcz0ibGF5ZXItYWJvdmUiPjxnIGNsYXNzPSJpbWFnZWxheWVyIi8+PGcgY2xhc3M9InNoYXBlbGF5ZXIiLz48L2c+PGcgY2xhc3M9ImluZm9sYXllciI+PGcgY2xhc3M9ImctZ3RpdGxlIj48dGV4dCBjbGFzcz0iZ3RpdGxlIiB4PSI2MCIgeT0iNTAiIHRleHQtYW5jaG9yPSJzdGFydCIgZHk9IjBlbSIgc3R5bGU9Im9wYWNpdHk6IDE7IGZvbnQtZmFtaWx5OiAnT3BlbiBTYW5zJywgdmVyZGFuYSwgYXJpYWwsIHNhbnMtc2VyaWY7IGZvbnQtc2l6ZTogMTdweDsgZmlsbDogcmdiKDQyLCA2MywgOTUpOyBmaWxsLW9wYWNpdHk6IDE7IHdoaXRlLXNwYWNlOiBwcmU7Ij5NJmFtcDtWIMK3IMSRaeG7h24gxJFvIHbDoCDEkcaw4budbmcgY8ahIHPhu588L3RleHQ+PC9nPjxnIGNsYXNzPSJnLXh0aXRsZSIvPjxnIGNsYXNzPSJnLXl0aXRsZSI+PHRleHQgY2xhc3M9Inl0aXRsZSIgdHJhbnNmb3JtPSJyb3RhdGUoLTkwLDI5Ljg1LDMyMCkiIHg9IjI5Ljg1IiB5PSIzMjAiIHRleHQtYW5jaG9yPSJtaWRkbGUiIHN0eWxlPSJvcGFjaXR5OiAxOyBmb250LWZhbWlseTogJ09wZW4gU2FucycsIHZlcmRhbmEsIGFyaWFsLCBzYW5zLXNlcmlmOyBmb250LXNpemU6IDE0cHg7IGZpbGw6IHJnYig0MiwgNjMsIDk1KTsgZmlsbC1vcGFjaXR5OiAxOyB3aGl0ZS1zcGFjZTogcHJlOyI+a1doPC90ZXh0PjwvZz48L2c+PC9zdmc+" alt="Biểu đồ đường cơ sở và điện đo"><figcaption>Điện đo so với đường cơ sở chuẩn hóa trong kỳ M&amp;V.</figcaption></figure>
+
+  <section>
+    <h2>Hiện trạng Danh mục Thiết bị Chính (ISO 50002)</h2>
+    
+    
+      <div class="kpis">
+        <div class="kpi">Số thiết bị<strong>11</strong></div>
+        <div class="kpi">Tổng công suất lắp đặt<strong>1,520.0 kW</strong></div>
+        <div class="kpi">Hệ số tải tổng thể<strong>49.81%</strong></div>
+        <div class="kpi">Động cơ chưa VFD<strong>2 (355.0 kW)</strong></div>
+      </div>
+      
+      <table>
+        <thead>
+          <tr><th>Mã TB</th><th>Tên thiết bị</th><th>Nhóm</th><th>Công suất (kW)</th><th>Năng lực</th><th>VFD</th><th>Giờ/năm</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody>
+          
+            <tr>
+              <td>BLR-01</td>
+              <td>Lò hơi đốt dầu DO 4 tấn/giờ</td>
+              <td>Lò hơi / gia nhiệt</td>
+              <td>35.0</td>
+              <td>4.0 tấn hơi/h</td>
+              <td>Không</td>
+              <td>4,800</td>
+              <td>Công suất điện quạt gió và bơm cấp lò hơi; nhiên liệu chính dầu DO (nameplate đầy đủ)</td>
+            </tr>
+          
+            <tr>
+              <td>CH-01</td>
+              <td>Chiller ly tâm giải nhiệt nước số 1</td>
+              <td>Hệ thống làm lạnh nước (Chiller)</td>
+              <td>260.0</td>
+              <td>400.0 RT</td>
+              <td>Có</td>
+              <td>5,200</td>
+              <td>Chiller chính có biến tần trên máy nén và bơm nước lạnh (nameplate đầy đủ)</td>
+            </tr>
+          
+            <tr>
+              <td>CH-02</td>
+              <td>Chiller trục vít dự phòng số 2</td>
+              <td>Hệ thống làm lạnh nước (Chiller)</td>
+              <td>180.0</td>
+              <td>250.0 RT</td>
+              <td>Không</td>
+              <td>1,800</td>
+              <td>Chạy hỗ trợ giờ cao điểm mùa nóng</td>
+            </tr>
+          
+            <tr>
+              <td>COMP-01</td>
+              <td>Máy nén khí trục vít chính</td>
+              <td>Máy nén khí</td>
+              <td>110.0</td>
+              <td>18.5 m3/min</td>
+              <td>Có</td>
+              <td>5,400</td>
+              <td>Máy nén khí biến tần cấp áp 7.5 bar</td>
+            </tr>
+          
+            <tr>
+              <td>COMP-02</td>
+              <td>Máy nén khí piston phụ trợ (non tải)</td>
+              <td>Máy nén khí</td>
+              <td>90.0</td>
+              <td>12.0 m3/min</td>
+              <td>Không</td>
+              <td>4,200</td>
+              <td>Thường xuyên chạy non tải dưới 35% công suất định mức cần rà soát điều áp</td>
+            </tr>
+          
+            <tr>
+              <td>HVAC-01</td>
+              <td>Hệ thống AHU &amp; thông gió xưởng</td>
+              <td>Điều hòa &amp; thông gió (AHU / FCU / HVAC)</td>
+              <td>65.0</td>
+              <td>45,000.0 CMH</td>
+              <td>Không</td>
+              <td>5,200</td>
+              <td>Quạt cấp khí tươi và hút bụi khu vực sản xuất</td>
+            </tr>
+          
+            <tr>
+              <td>LGT-01</td>
+              <td>Hệ thống chiếu sáng nhà xưởng &amp; kho</td>
+              <td>Hệ thống chiếu sáng</td>
+              <td>60.0</td>
+              <td>12,000.0 m2</td>
+              <td>Không</td>
+              <td>5,500</td>
+              <td>Đèn highbay LED 150W và đèn văn phòng</td>
+            </tr>
+          
+            <tr>
+              <td>MTR-01</td>
+              <td>Động cơ máy đùn dây chuyền 1</td>
+              <td>Động cơ / bơm / quạt công nghiệp</td>
+              <td>320.0</td>
+              <td>25.0 tấn/ca</td>
+              <td>Có</td>
+              <td>5,400</td>
+              <td>Động cơ chính gắn VFD tải biến thiên theo sản lượng</td>
+            </tr>
+          
+            <tr>
+              <td>MTR-02</td>
+              <td>Động cơ dây chuyền nghiền &amp; trộn 2</td>
+              <td>Động cơ / bơm / quạt công nghiệp</td>
+              <td>280.0</td>
+              <td>20.0 tấn/ca</td>
+              <td>Không</td>
+              <td>5,000</td>
+              <td>Khởi động sao-tam giác trực tiếp chưa lắp biến tần</td>
+            </tr>
+          
+            <tr>
+              <td>MTR-03</td>
+              <td>Bơm nước giải nhiệt tháp (non tải)</td>
+              <td>Động cơ / bơm / quạt công nghiệp</td>
+              <td>75.0</td>
+              <td>220.0 m3/h</td>
+              <td>Không</td>
+              <td>5,800</td>
+              <td>Chạy tiết lưu van xả cố định nên chạy non tải kéo dài</td>
+            </tr>
+          
+            <tr>
+              <td>OTH-01</td>
+              <td>Trạm xử lý nước thải &amp; phụ trợ khác</td>
+              <td>Thiết bị phụ trợ khác</td>
+              <td>45.0</td>
+              <td>500.0 m3/ngày</td>
+              <td>Không</td>
+              <td>6,200</td>
+              <td>Bơm chìm máy thổi khí xử lý nước thải và tải văn phòng</td>
+            </tr>
+          
+        </tbody>
+      </table>
+      
+    
+  </section>
+
+  <section>
+    <h2>Lộ trình Hành động ECM (Action Plan)</h2>
+    
+    <div class="kpis">
+      <div class="kpi">Tiết kiệm khuyến nghị<strong>157,526.55 kWh/năm</strong></div>
+      <div class="kpi">Giá trị tiết kiệm<strong>273,781,147 VNĐ/năm</strong></div>
+      <div class="kpi">Kiểm định (PASS / WARN / BLOCKED)<strong>4 / 0 / 1</strong></div>
+    </div>
+    
+
+    
+    
+    
+      
+        <div class="tier-block">
+          <h3>Nhóm 1: Không tốn chi phí / Vận hành <span class="muted">(CAPEX = 0 VNĐ)</span></h3>
+          
+            <p class="muted">Không có giải pháp thuộc phân nhóm này.</p>
+          
+        </div>
+      
+        <div class="tier-block">
+          <h3>Nhóm 2: Chi phí thấp <span class="muted">(CAPEX &gt; 0 VNĐ và thời gian hoàn vốn &lt; 1,5 năm)</span></h3>
+          
+            <table>
+              <thead>
+                <tr><th>Giải pháp ECM</th><th>Kiểm định</th><th>CAPEX (VNĐ)</th><th>kWh/năm</th><th>VNĐ/năm</th><th>Hoàn vốn (năm)</th><th>Trạng thái</th><th>Cảnh báo kỹ thuật</th></tr>
+              </thead>
+              <tbody>
+                
+                  <tr>
+                    <td>Tối ưu hệ thống chiller</td>
+                    <td>
+                      
+                        <span class="badge badge-pass">PASS</span>
+                      
+                    </td>
+                    <td>100,000,000</td>
+                    <td>114,236.21</td>
+                    <td>198,542,536</td>
+                    <td>0.50</td>
+                    <td>Chờ duyệt</td>
+                    <td>—</td>
+                  </tr>
+                
+                  <tr>
+                    <td>Nâng cấp hệ thống chiếu sáng</td>
+                    <td>
+                      
+                        <span class="badge badge-pass">PASS</span>
+                      
+                    </td>
+                    <td>30,000,000</td>
+                    <td>30,864.61</td>
+                    <td>53,642,687</td>
+                    <td>0.56</td>
+                    <td>Chờ duyệt</td>
+                    <td>—</td>
+                  </tr>
+                
+              </tbody>
+            </table>
+          
+        </div>
+      
+        <div class="tier-block">
+          <h3>Nhóm 3: Đầu tư trung &amp; dài hạn <span class="muted">(Thời gian hoàn vốn &gt;= 1,5 năm)</span></h3>
+          
+            <table>
+              <thead>
+                <tr><th>Giải pháp ECM</th><th>Kiểm định</th><th>CAPEX (VNĐ)</th><th>kWh/năm</th><th>VNĐ/năm</th><th>Hoàn vốn (năm)</th><th>Trạng thái</th><th>Cảnh báo kỹ thuật</th></tr>
+              </thead>
+              <tbody>
+                
+                  <tr>
+                    <td>Tối ưu hệ thống khí nén</td>
+                    <td>
+                      
+                        <span class="badge badge-pass">PASS</span>
+                      
+                    </td>
+                    <td>50,000,000</td>
+                    <td>12,425.73</td>
+                    <td>21,595,923</td>
+                    <td>2.32</td>
+                    <td>Chờ duyệt</td>
+                    <td>—</td>
+                  </tr>
+                
+                  <tr>
+                    <td>Dịch chuyển phụ tải khỏi giờ cao điểm</td>
+                    <td>
+                      
+                        <span class="badge badge-pass">PASS</span>
+                      
+                    </td>
+                    <td>15,000,000</td>
+                    <td>0.00</td>
+                    <td>0</td>
+                    <td>—</td>
+                    <td>Chờ duyệt</td>
+                    <td>—</td>
+                  </tr>
+                
+              </tbody>
+            </table>
+          
+        </div>
+      
+    
+
+    
+      <div class="excluded-box">
+        <h3>Giải pháp đã loại trừ theo kiểm định kỹ thuật</h3>
+        <table>
+          <thead><tr><th>Giải pháp bị loại trừ</th><th>Quy tắc</th><th>Lý do loại trừ</th></tr></thead>
+          <tbody>
+            
+              <tr>
+                <td><span class="badge badge-blocked">BLOCKED</span> Bù công suất phản kháng</td>
+                <td>RULE_PF_CAPACITOR</td>
+                <td>Loại trừ giải pháp tụ bù công suất phản kháng: Chi phí phạt công suất phản kháng thực đo bằng 0 VNĐ.</td>
+              </tr>
+            
+          </tbody>
+        </table>
+      </div>
+    
+  </section>
+
+  <section>
+    <h2>Phụ lục Kế hoạch M&amp;V (ISO 50015)</h2>
+    
+    
+    <table>
+      <thead><tr><th>Hạng mục kế hoạch M&amp;V</th><th>Giá trị / Thông số áp dụng</th></tr></thead>
+      <tbody>
+        <tr><td>Tùy chọn IPMVP</td><td>Option C — Toàn cơ sở (Whole Facility) (run_id: 1)</td></tr>
+        <tr><td>Ranh giới đo kiểm</td><td>Công tơ: kwh_total (daily) · Kỳ cơ sở: 2026-01-01 → 2026-07-31 · Kỳ báo cáo: 2026-08-01 → 2026-10-31</td></tr>
+        <tr><td>Phương trình đường cơ sở</td><td>E_cơ_sở = 2,299.10 + 239.9156 × Sản lượng (tấn) + 358.1811 × CDD (mô hình OLS)</td></tr>
+        <tr><td>Biến dẫn động (Drivers)</td><td>Sản lượng (tấn), CDD</td></tr>
+        <tr><td>CV(RMSE) / NMBE</td><td>1.22% / -0.00% (Đạt chuẩn ASHRAE 14 / dự án)</td></tr>
+        <tr><td>Hệ số R² / R² hiệu chỉnh</td><td>0.9994 / 0.9994</td></tr>
+        <tr><td>FSU_model / FSU_meter / FSU_total (mức tin cậy 90%)</td><td>200.92% / 1,009.33% / 1,029.14%</td></tr>
+        <tr><td>Cấp chính xác đồng hồ đo</td><td>±1.00%</td></tr>
+        <tr><td>Tổng điều chỉnh phi thường lệ (NRA)</td><td>-300.00 kWh</td></tr>
+      </tbody>
+    </table>
+    <h3>Bảng ghi nhận Điều chỉnh phi thường lệ (NRA)</h3>
+    
+      <table>
+        <thead><tr><th>Từ ngày</th><th>Đến ngày</th><th>Mức điều chỉnh (kWh/ngày)</th><th>Số ngày áp dụng</th><th>Lý do điều chỉnh</th></tr></thead>
+        <tbody>
+          
+            <tr>
+              <td>2026-08-10</td>
+              <td>2026-08-12</td>
+              <td>-100.00</td>
+              <td>3</td>
+              <td>D?ng m?y b?o d??ng</td>
+            </tr>
+          
+        </tbody>
+      </table>
+    
+  </section>
+
+  
+    
+      <section>
+        <h2>Phạm vi phân tích</h2>
+        
+          
+            <table><thead><tr><th>Thông tin</th><th>Giá trị</th></tr></thead>
+              <tbody><tr><td>Thời điểm tạo (UTC)</td><td>2026-12-06T07:49:25+00:00</td></tr><tr><td>Tệp nguồn</td><td>sample_a.csv</td></tr><tr><td>Từ ngày</td><td>2025-11-01</td></tr><tr><td>Đến ngày</td><td>2026-10-31</td></tr><tr><td>Số dòng dữ liệu</td><td>365</td></tr><tr><td>Dòng có thời gian hợp lệ</td><td>365</td></tr><tr><td>Tổng điện năng sau xử lý (kWh)</td><td>4,472,066.40</td></tr><tr><td>Nguồn điện tổng</td><td>Công tơ tổng trong tệp</td></tr><tr><td>Dòng đối chiếu có đủ số liệu</td><td>365</td></tr><tr><td>Điện tổng trừ tổng phụ tải trên các dòng đối chiếu (kWh)</td><td>0.00</td></tr></tbody>
+            </table>
+          
+        
+      </section>
+    
+  
+    
+      <section>
+        <h2>Tóm tắt điều hành</h2>
+        
+          
+            <p class="text-block">Báo cáo tổng hợp các kết quả tính toán tất định từ dữ liệu đã xác nhận. Các hạng mục SEU được xếp theo mức tiêu thụ. Kế hoạch hành động ghi nhận các cơ hội đã được duyệt. Các ước tính cần được xem cùng giả định và giới hạn dữ liệu.</p>
+          
+        
+          
+            <p class="text-block">Kiểm chứng số liệu diễn giải: Không dùng Gemini · 0 lượt Gemini · run_id: — · B?n xu?t m?u offline s? d?ng di?n gi?i c? ??nh.</p>
+          
+        
+          
+            <p class="text-block">Lần kiểm tra chất lượng dữ liệu 2</p>
+          
+        
+          
+            <table><thead><tr><th>Cột điện</th><th>Giá trị bị loại</th><th>Giá trị nội suy</th><th>Còn thiếu</th></tr></thead>
+              <tbody><tr><td>kwh_production</td><td>0</td><td>0</td><td>0</td></tr><tr><td>kwh_chiller</td><td>0</td><td>0</td><td>0</td></tr><tr><td>kwh_compressed_air</td><td>3</td><td>3</td><td>0</td></tr><tr><td>kwh_lighting</td><td>1</td><td>1</td><td>0</td></tr><tr><td>kwh_other</td><td>2</td><td>2</td><td>0</td></tr><tr><td>kwh_total</td><td>6</td><td>0</td><td>6</td></tr></tbody>
+            </table>
+          
+        
+      </section>
+    
+  
+    
+      <section>
+        <h2>Vận hành, nhiệt và phát thải</h2>
+        
+          
+            <p class="text-block">Chi phí và phát thải tổng hợp từ các giá trị đã khai báo trong tệp.</p>
+          
+        
+          
+            <table><thead><tr><th>Chỉ số</th><th>Giá trị</th><th>Dòng dùng tính</th></tr></thead>
+              <tbody><tr><td>Giờ vận hành (h)</td><td>4,319.690</td><td>365</td></tr><tr><td>Công suất cực đại (kW)</td><td>1,374.150</td><td>365</td></tr><tr><td>Hệ số công suất trung bình</td><td>0.938</td><td>365</td></tr><tr><td>Sản lượng hơi (tấn)</td><td>1,706.500</td><td>365</td></tr><tr><td>Chi phí năng lượng từ tệp (VNĐ)</td><td>11,246,283,050.000</td><td>365</td></tr><tr><td>Scope 1 từ tệp (tCO₂e)</td><td>520.076</td><td>365</td></tr><tr><td>Scope 2 từ tệp (tCO₂e)</td><td>2,924.034</td><td>365</td></tr><tr><td>Tổng phát thải từ tệp (tCO₂e)</td><td>3,444.110</td><td>365</td></tr><tr><td>Nhiên liệu lò hơi DO (kg)</td><td>162,523.830</td><td>254</td></tr><tr><td>Nhiên liệu lò hơi Dien_luoi (kg)</td><td>0.000</td><td>111</td></tr><tr><td>Tải lạnh chiller ghép với số điện (RTh)</td><td>1,493,380.740</td><td>365</td></tr><tr><td>Suất điện chiller (kW/RT)</td><td>0.765</td><td>365</td></tr><tr><td>COP chiller</td><td>4.597</td><td>365</td></tr></tbody>
+            </table>
+          
+        
+      </section>
+    
+  
+    
+  
+    
+      <section>
+        <h2>Phân tích SEU</h2>
+        
+          
+            <p class="text-block">Lần tính SEU 4 · Ngưỡng tích lũy 80.00%</p>
+          
+        
+          
+            <p class="text-block">Tỷ trọng dùng tổng điện của các phụ tải có số đo làm mẫu số.</p>
+          
+        
+          
+            <table><thead><tr><th>Hạng mục</th><th>kWh</th><th>Tỷ trọng</th><th>Tích lũy</th><th>SEU</th></tr></thead>
+              <tbody><tr><td>kwh_production</td><td>2,363,193.55</td><td>52.51%</td><td>52.51%</td><td>Có</td></tr><tr><td>kwh_chiller</td><td>1,142,362.12</td><td>25.38%</td><td>77.89%</td><td>Có</td></tr><tr><td>kwh_compressed_air</td><td>472,905.55</td><td>10.51%</td><td>88.40%</td><td>Có</td></tr><tr><td>kwh_other</td><td>264,898.79</td><td>5.89%</td><td>94.29%</td><td>Không</td></tr><tr><td>kwh_lighting</td><td>257,205.06</td><td>5.71%</td><td>100.00%</td><td>Không</td></tr></tbody>
+            </table>
+          
+        
+      </section>
+    
+  
+    
+      <section>
+        <h2>Đường cơ sở năng lượng và chênh lệch ước tính</h2>
+        
+          
+            <p class="text-block">Lần tính đường cơ sở 1</p>
+          
+        
+          
+            <p class="text-block">Cột điện đo · kwh_total. Biến hồi quy · Sản lượng (tấn), CDD.</p>
+          
+        
+          
+            <table><thead><tr><th>Kỳ</th><th>Bắt đầu</th><th>Kết thúc</th><th>Số ngày</th><th>Ngày dùng</th><th>Độ phủ (%)</th></tr></thead>
+              <tbody><tr><td>Cơ sở</td><td>2026-01-01</td><td>2026-07-31</td><td>212</td><td>212</td><td>100.00</td></tr><tr><td>Báo cáo</td><td>2026-08-01</td><td>2026-10-31</td><td>92</td><td>89</td><td>96.74</td></tr></tbody>
+            </table>
+          
+        
+          
+            <table><thead><tr><th>Chỉ số</th><th>Giá trị</th></tr></thead>
+              <tbody><tr><td>Điện đo trên các ngày so sánh (kWh)</td><td>1,170,348.22</td></tr><tr><td>Điện cơ sở đã chuẩn hóa (kWh)</td><td>1,169,009.34</td></tr><tr><td>Chênh lệch ước tính (kWh)</td><td>-1,638.88</td></tr><tr><td>Chênh lệch ước tính (%)</td><td>-0.14</td></tr><tr><td>R² trong mẫu</td><td>0.9994</td></tr><tr><td>R² hiệu chỉnh</td><td>0.9994</td></tr><tr><td>CV(RMSE) (%)</td><td>1.22</td></tr><tr><td>NMBE (%)</td><td>-0.00</td></tr></tbody>
+            </table>
+          
+        
+          
+            <table><thead><tr><th>Đánh giá M&amp;V</th><th>Giá trị</th></tr></thead>
+              <tbody><tr><td>Mô hình đã chọn</td><td>OLS</td></tr><tr><td>Ngưỡng ngày của dự án</td><td>Đạt · Ngày</td></tr><tr><td>CV(RMSE) dùng kiểm tra (%)</td><td>1.22</td></tr><tr><td>NMBE dùng kiểm tra (%)</td><td>-0.00</td></tr><tr><td>Điều chỉnh phi thường lệ (kWh)</td><td>-300.00</td></tr><tr><td>FSU theo ngày ở 90% (%)</td><td>200.92</td></tr><tr><td>FSU theo ngày ở 95% (%)</td><td>239.77</td></tr></tbody>
+            </table>
+          
+        
+          
+            <table><thead><tr><th>Từ ngày</th><th>Đến ngày</th><th>kWh/ngày</th><th>Ngày áp dụng</th><th>Lý do</th></tr></thead>
+              <tbody><tr><td>2026-08-10</td><td>2026-08-12</td><td>-100.00</td><td>3</td><td>D?ng m?y b?o d??ng</td></tr></tbody>
+            </table>
+          
+        
+          
+            <p class="text-block">Mỗi dòng đủ điều kiện là một ngày đo và ranh giới đo giống nhau ở hai kỳ.</p>
+          
+        
+          
+            <p class="text-block">Điện tham chiếu lấy từ mô hình kỳ cơ sở với biến liên quan đo tại kỳ báo cáo.</p>
+          
+        
+          
+            <p class="text-block">NRA có dấu, cộng dồn khi trùng ngày và áp dụng trên các ngày báo cáo đủ dữ liệu.</p>
+          
+        
+          
+            <p class="text-block">FSU theo ngày phản ánh bất định mô hình. Điểm gãy được giữ cố định khi tính FSU. FSU tổng hợp kết hợp bất định mô hình và sai số cấp chính xác đồng hồ đo theo quy tắc bình phương tổng.</p>
+          
+        
+          
+            <p class="text-block">Kỳ cơ sở cần đại diện cho các chế độ vận hành và mùa liên quan.</p>
+          
+        
+          
+            <p class="text-block">Kết quả phản ánh chênh lệch theo mô hình. Cần đánh giá thay đổi vận hành và ranh giới đo để xác nhận tiết kiệm của một giải pháp.</p>
+          
+        
+          
+            <p class="text-block">Kết quả kỳ báo cáo chỉ gồm các ngày đủ điều kiện trong bảng độ phủ.</p>
+          
+        
+          
+            <p class="text-block">Đã loại ngày có biến liên quan ngoài khoảng quan sát của kỳ cơ sở.</p>
+          
+        
+      </section>
+    
+  
+    
+      <section>
+        <h2>Chỉ số hiệu suất năng lượng (EnPI)</h2>
+        
+          
+            <p class="text-block">Lần tính EnPI 5</p>
+          
+        
+          
+            <p class="text-block">Biến hồi quy · Sản lượng (tấn), CDD</p>
+          
+        
+          
+            <ul><li>Suất tiêu hao tổng thể (kWh/tấn) 341.67</li><li>R² 0.9994</li><li>Số dòng tính suất tiêu hao 359</li><li>Số dòng đủ dữ liệu hồi quy 359</li></ul>
+          
+        
+          
+            <table><thead><tr><th>Hệ số hồi quy</th><th>Giá trị</th></tr></thead>
+              <tbody><tr><td>intercept</td><td>2,305.39</td></tr><tr><td>production_t</td><td>239.81</td></tr><tr><td>cdd</td><td>359.10</td></tr></tbody>
+            </table>
+          
+        
+          
+            <table><thead><tr><th>Tháng</th><th>kWh/tấn</th></tr></thead>
+              <tbody><tr><td>2025-11</td><td>298.25</td></tr><tr><td>2025-12</td><td>299.86</td></tr><tr><td>2026-01</td><td>304.77</td></tr><tr><td>2026-02</td><td>307.38</td></tr><tr><td>2026-03</td><td>311.03</td></tr><tr><td>2026-04</td><td>330.49</td></tr><tr><td>2026-05</td><td>378.21</td></tr><tr><td>2026-06</td><td>379.31</td></tr><tr><td>2026-07</td><td>386.82</td></tr><tr><td>2026-08</td><td>398.34</td></tr><tr><td>2026-09</td><td>365.75</td></tr><tr><td>2026-10</td><td>335.83</td></tr></tbody>
+            </table>
+          
+        
+      </section>
+    
+  
+    
+  
+    
+  
+    
+      <section>
+        <h2>Giả định và hạn chế</h2>
+        
+          
+            <ul><li>GIẢ ĐỊNH - cần kiểm chứng: Tối ưu hệ thống chiller; tỷ lệ tiết kiệm 10.0%; giá điện 1,738 VND/kWh; vốn đầu tư 100,000,000 VND; hệ số phát thải 0.6592 kg/kWh. Tiết kiệm tiền là ước tính mỗi năm; ROI (%) = tiết kiệm tiền năm / vốn đầu tư × 100; hoàn vốn (tháng) = vốn đầu tư / tiết kiệm tiền năm × 12. Quy đổi bình quân 365 ngày có số đo lên 365 ngày, giả định số đo trong từng ngày đầy đủ và các ngày đại diện cho cả năm.</li><li>Ước lượng measured từ dữ liệu đo. Công suất idle trung bình đo được 9.329 kW trong 111 ngày có operating_hours = 0; mức có thể khắc phục 50.0%. Quy đổi theo tỷ lệ khoảng dừng quan sát và nhân 8.760 giờ/năm.</li><li>GIẢ ĐỊNH - cần kiểm chứng: Nâng cấp hệ thống chiếu sáng; tỷ lệ tiết kiệm 12.0%; giá điện 1,738 VND/kWh; vốn đầu tư 30,000,000 VND; hệ số phát thải 0.6592 kg/kWh. Tiết kiệm tiền là ước tính mỗi năm; ROI (%) = tiết kiệm tiền năm / vốn đầu tư × 100; hoàn vốn (tháng) = vốn đầu tư / tiết kiệm tiền năm × 12. Quy đổi bình quân 365 ngày có số đo lên 365 ngày, giả định số đo trong từng ngày đầy đủ và các ngày đại diện cho cả năm.</li><li>Ước lượng measured từ dữ liệu đo. Dịch 10.0% điện cao điểm đo được (tỷ trọng cao điểm 0.0%); tiết kiệm = kWh dịch chuyển × chênh lệch giá peak/off_peak. Quy đổi từ 359 ngày quan sát lên 365 ngày.</li><li>Ước lượng measured từ dữ liệu đo. Tiền phạt cos φ đo được trong 365 ngày được quy đổi lên năm; chỉ tính các khoảng cos φ dưới ngưỡng 0.90.</li><li>Kết quả dựa trên giai đoạn dữ liệu lịch sử đã tải lên.</li><li>Các giá trị tiết kiệm, phát thải, ROI và hoàn vốn là ước tính theo giả định của từng cơ hội.</li></ul>
+          
+        
+      </section>
+    
+  
+    
+      <section>
+        <h2>Run IDs</h2>
+        
+          
+            <table><thead><tr><th>run_id</th><th>Công cụ</th><th>Thời điểm (UTC)</th></tr></thead>
+              <tbody><tr><td>2</td><td>data_quality</td><td>2026-12-06T07:49:25.153883+00:00</td></tr><tr><td>3</td><td>dataset_summary</td><td>2026-12-06T07:49:25.238981+00:00</td></tr><tr><td>4</td><td>seu_analysis</td><td>2026-12-06T07:49:25.282247+00:00</td></tr><tr><td>5</td><td>enpi</td><td>2026-12-06T07:49:25.297968+00:00</td></tr><tr><td>6</td><td>list_opportunities</td><td>2026-12-06T07:49:25.446510+00:00</td></tr><tr><td>1</td><td>energy_baseline</td><td>2026-12-06T07:49:25.116462+00:00</td></tr><tr><td>7</td><td>analyze_equipment_utilization</td><td>2026-12-06T07:49:25.457882+00:00</td></tr></tbody>
+            </table>
+          
+        
+      </section>
+    
+  
+</body>
+</html>

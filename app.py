@@ -15,7 +15,7 @@ from ui.components import (
     _render_navigation,
 )
 from ui.project_controls import render_project_controls
-from ui.pages import chat, dashboard, data, opportunities, report, seu_enpi
+from ui.pages import assets, chat, dashboard, data, opportunities, report, seu_enpi
 from ui.state import initialize_store, save_session
 
 
@@ -59,6 +59,8 @@ def main() -> None:
     with st.container(key="ve_main_layout"):
         if current_page == "Dữ liệu":
             data.render(store)
+        elif current_page == "Thiết bị":
+            assets.render(store)
         elif current_page == "Dashboard":
             dashboard.render(store)
             from weather_panel import show_weather_panel

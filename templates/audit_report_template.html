@@ -7,32 +7,41 @@
     @page { size: A4; margin: 18mm 16mm 20mm; @bottom-right { content: "Trang " counter(page) " / " counter(pages); color: #687a75; font-size: 8pt; } }
     :root { color: #18332e; font-family: "Noto Sans", "DejaVu Sans", Arial, sans-serif; font-size: 9pt; }
     body { margin: 0; line-height: 1.45; }
-    h1, h2, h3 { color: #126b5c; page-break-after: avoid; }
+    h1, h2, h3 { color: #126b5c; page-break-after: avoid; break-after: avoid; }
     h1 { font-size: 23pt; margin: 0 0 8mm; }
     h2 { font-size: 15pt; border-bottom: 1px solid #d4e4df; padding-bottom: 2mm; margin-top: 9mm; }
-    h3 { font-size: 11pt; margin: 6mm 0 2mm; }
-    .cover { min-height: 230mm; display: flex; flex-direction: column; justify-content: center; page-break-after: always; }
+    h3 { font-size: 11pt; margin: 5mm 0 2mm; }
+    .cover { min-height: 230mm; display: flex; flex-direction: column; justify-content: center; page-break-after: always; break-after: page; }
     .eyebrow { color: #71837e; font-size: 9pt; letter-spacing: 1.5pt; text-transform: uppercase; }
     .meta { color: #52635e; }
-    .verification { border-left: 3px solid #148a79; background: #eff8f5; padding: 3mm 4mm; }
+    .verification { border-left: 3px solid #148a79; background: #eff8f5; padding: 3mm 4mm; page-break-inside: avoid; break-inside: avoid; }
     .verification.unverified { border-color: #bc7620; background: #fff7e8; }
-    table { border-collapse: collapse; width: 100%; margin: 3mm 0 6mm; font-size: 8.5pt; page-break-inside: auto; }
-    tr { page-break-inside: avoid; page-break-after: auto; }
-    th, td { border: 1px solid #d6e2df; padding: 2.2mm; text-align: left; vertical-align: top; }
+    .note-box { border-left: 3px solid #687a75; background: #f4f7f6; padding: 3mm 4mm; margin: 3mm 0 5mm; page-break-inside: avoid; break-inside: avoid; }
+    .warning-box { border-left: 3px solid #d97706; background: #fffbeb; color: #78350f; padding: 3mm 4mm; margin: 3mm 0 5mm; page-break-inside: avoid; break-inside: avoid; }
+    .excluded-box { border-left: 3px solid #b91c1c; background: #fef2f2; color: #7f1d1d; padding: 3mm 4mm; margin: 4mm 0 6mm; page-break-inside: avoid; break-inside: avoid; }
+    .badge { display: inline-block; padding: 0.5mm 2mm; border-radius: 999px; font-size: 7.5pt; font-weight: 700; }
+    .badge-pass { color: #14532d; background: #dcfce7; border: 1px solid #86efac; }
+    .badge-warning { color: #854d0e; background: #fef9c3; border: 1px solid #fde047; }
+    .badge-blocked { color: #991b1b; background: #fee2e2; border: 1px solid #fca5a5; }
+    table { border-collapse: collapse; width: 100%; margin: 3mm 0 6mm; font-size: 8.2pt; page-break-inside: avoid; break-inside: avoid; }
+    thead { display: table-header-group; }
+    tr { page-break-inside: avoid; break-inside: avoid; page-break-after: auto; }
+    th, td { border: 1px solid #d6e2df; padding: 2mm; text-align: left; vertical-align: top; }
     th { color: #153f37; background: #e8f2ef; }
-    .kpis { display: flex; gap: 3mm; margin: 5mm 0 8mm; }
-    .kpi { border: 1px solid #d6e2df; border-radius: 3px; flex: 1; padding: 4mm; }
-    .kpi strong { color: #126b5c; display: block; font-size: 13pt; margin-top: 2mm; }
-    figure { margin: 6mm 0; page-break-inside: avoid; }
+    .kpis { display: flex; gap: 3mm; margin: 5mm 0 8mm; page-break-inside: avoid; break-inside: avoid; }
+    .kpi { border: 1px solid #d6e2df; border-radius: 3px; flex: 1; padding: 3.5mm; }
+    .kpi strong { color: #126b5c; display: block; font-size: 12pt; margin-top: 1.5mm; }
+    figure { margin: 6mm 0; page-break-inside: avoid; break-inside: avoid; }
     figure img { width: 100%; height: auto; }
     figcaption { color: #687a75; font-size: 8pt; }
+    .tier-block { page-break-inside: avoid; break-inside: avoid; margin-bottom: 4mm; }
     .text-block { white-space: pre-wrap; }
     .muted { color: #687a75; }
   </style>
 </head>
 <body>
   <section class="cover">
-    <p class="eyebrow">Hồ sơ kiểm toán năng lượng</p>
+    <p class="eyebrow">Hồ sơ kiểm toán năng lượng · ISO 50002 &amp; ISO 50015</p>
     <h1>{{ title }}</h1>
     <h2>{{ metadata.get('project_name') or 'Dự án' }}</h2>
     <p class="meta">Mã dự án: {{ metadata.get('project_id') or '—' }}</p>
@@ -60,21 +69,175 @@
   {% if charts.energy_balance %}<figure><img src="{{ charts.energy_balance }}" alt="Biểu đồ cân bằng năng lượng"><figcaption>Cân bằng năng lượng theo hạng mục đo được.</figcaption></figure>{% endif %}
   {% if charts.baseline %}<figure><img src="{{ charts.baseline }}" alt="Biểu đồ đường cơ sở và điện đo"><figcaption>Điện đo so với đường cơ sở chuẩn hóa trong kỳ M&amp;V.</figcaption></figure>{% endif %}
 
-  {% for section in sections %}
-    <section>
-      <h2>{{ section.heading }}</h2>
-      {% for block in section.blocks %}
-        {% if block.kind == 'table' %}
-          <table><thead><tr>{% for header in block.headers %}<th>{{ header }}</th>{% endfor %}</tr></thead>
-            <tbody>{% for row in block.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
-          </table>
-        {% elif block.kind == 'list' %}
-          <ul>{% for item in block["items"] %}<li>{{ item }}</li>{% endfor %}</ul>
-        {% else %}
-          <p class="text-block">{{ block.text }}</p>
-        {% endif %}
+  <section>
+    <h2>Hiện trạng Danh mục Thiết bị Chính (ISO 50002)</h2>
+    {% set eq = equipment_summary | default({}) %}
+    {% if eq.get('available') %}
+      <div class="kpis">
+        <div class="kpi">Số thiết bị<strong>{{ eq.get('asset_count', '0') }}</strong></div>
+        <div class="kpi">Tổng công suất lắp đặt<strong>{{ eq.get('total_installed_kw', '0') }} kW</strong></div>
+        <div class="kpi">Hệ số tải tổng thể<strong>{{ eq.get('overall_load_factor_pct', '—') }}%</strong></div>
+        <div class="kpi">Động cơ chưa VFD<strong>{{ eq.get('motors_without_vfd_count', '0') }} ({{ eq.get('motors_without_vfd_kw', '0') }} kW)</strong></div>
+      </div>
+      {% if eq.get('warnings') %}
+        <div class="warning-box">
+          <strong>Cảnh báo vận hành thiết bị (run_id {{ eq.get('run_id', '—') }}):</strong>
+          <ul>{% for w in eq.get('warnings', []) %}<li>{{ w }}</li>{% endfor %}</ul>
+        </div>
+      {% endif %}
+      <table>
+        <thead>
+          <tr><th>Mã TB</th><th>Tên thiết bị</th><th>Nhóm</th><th>Công suất (kW)</th><th>Năng lực</th><th>VFD</th><th>Giờ/năm</th><th>Ghi chú</th></tr>
+        </thead>
+        <tbody>
+          {% for row in equipment_rows | default([]) %}
+            <tr>
+              <td>{{ row.asset_code }}</td>
+              <td>{{ row.name }}</td>
+              <td>{{ row.category }}</td>
+              <td>{{ row.rated_power_kw }}</td>
+              <td>{{ row.rated_capacity }}</td>
+              <td>{{ row.has_vfd }}</td>
+              <td>{{ row.operating_hours_yr }}</td>
+              <td>{{ row.notes }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% if eq.get('status_note') %}<p class="note-box">{{ eq.get('status_note') }}</p>{% endif %}
+    {% else %}
+      <p class="note-box">{{ eq.get('status_note') or 'Dự án chưa có dữ liệu Danh mục Thiết bị Chính (equipment_assets).' }}</p>
+    {% endif %}
+  </section>
+
+  <section>
+    <h2>Lộ trình Hành động ECM (Action Plan)</h2>
+    {% set plan_sum = action_plan_summary | default({}) %}
+    <div class="kpis">
+      <div class="kpi">Tiết kiệm khuyến nghị<strong>{{ plan_sum.get('recommended_saved_kwh', '0.00') }} kWh/năm</strong></div>
+      <div class="kpi">Giá trị tiết kiệm<strong>{{ plan_sum.get('recommended_saved_vnd', '0') }} VNĐ/năm</strong></div>
+      <div class="kpi">Kiểm định (PASS / WARN / BLOCKED)<strong>{{ plan_sum.get('pass_count', '0') }} / {{ plan_sum.get('warning_count', '0') }} / {{ plan_sum.get('blocked_count', '0') }}</strong></div>
+    </div>
+    {% for flag in portfolio_sanity_flags | default([]) %}
+      <div class="warning-box"><strong>[{{ flag.rule_id }}]</strong> {{ flag.message }}</div>
+    {% endfor %}
+
+    {% set tiers = opportunity_tiers | default([]) %}
+    {% set has_tier_items = opportunities | default([]) | length > 0 %}
+    {% if has_tier_items %}
+      {% for tier in tiers %}
+        <div class="tier-block">
+          <h3>{{ tier.label }} <span class="muted">({{ tier.description }})</span></h3>
+          {% if tier["items"] %}
+            <table>
+              <thead>
+                <tr><th>Giải pháp ECM</th><th>Kiểm định</th><th>CAPEX (VNĐ)</th><th>kWh/năm</th><th>VNĐ/năm</th><th>Hoàn vốn (năm)</th><th>Trạng thái</th><th>Cảnh báo kỹ thuật</th></tr>
+              </thead>
+              <tbody>
+                {% for item in tier["items"] %}
+                  <tr>
+                    <td>{{ item.name }}</td>
+                    <td>
+                      {% if item.sanity_status == 'WARNING' %}
+                        <span class="badge badge-warning">WARNING</span>
+                      {% else %}
+                        <span class="badge badge-pass">PASS</span>
+                      {% endif %}
+                    </td>
+                    <td>{{ item.capex_vnd }}</td>
+                    <td>{{ item.saved_kwh }}</td>
+                    <td>{{ item.saved_vnd }}</td>
+                    <td>{{ item.payback_years }}</td>
+                    <td>{{ item.status }}</td>
+                    <td>{{ item.warning_note or '—' }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          {% else %}
+            <p class="muted">Không có giải pháp thuộc phân nhóm này.</p>
+          {% endif %}
+        </div>
       {% endfor %}
-    </section>
+    {% else %}
+      <p class="note-box">Chưa có giải pháp ECM khả dụng trong danh mục khuyến nghị.</p>
+    {% endif %}
+
+    {% if excluded_opportunities | default([]) %}
+      <div class="excluded-box">
+        <h3>Giải pháp đã loại trừ theo kiểm định kỹ thuật</h3>
+        <table>
+          <thead><tr><th>Giải pháp bị loại trừ</th><th>Quy tắc</th><th>Lý do loại trừ</th></tr></thead>
+          <tbody>
+            {% for blocked in excluded_opportunities %}
+              <tr>
+                <td><span class="badge badge-blocked">BLOCKED</span> {{ blocked.name }}</td>
+                <td>{{ blocked.rule_ids_text }}</td>
+                <td>{{ blocked.reasons_text }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% endif %}
+  </section>
+
+  <section>
+    <h2>Phụ lục Kế hoạch M&amp;V (ISO 50015)</h2>
+    {% set mv = mv_plan | default({}) %}
+    {% if mv.get('status_note') %}<p class="note-box">{{ mv.get('status_note') }}</p>{% endif %}
+    <table>
+      <thead><tr><th>Hạng mục kế hoạch M&amp;V</th><th>Giá trị / Thông số áp dụng</th></tr></thead>
+      <tbody>
+        <tr><td>Tùy chọn IPMVP</td><td>{{ mv.get('ipmvp_label', 'Option C — Toàn cơ sở (Whole Facility)') }} (run_id: {{ mv.get('run_id', '—') }})</td></tr>
+        <tr><td>Ranh giới đo kiểm</td><td>{{ mv.get('measurement_boundary', '—') }}</td></tr>
+        <tr><td>Phương trình đường cơ sở</td><td>{{ mv.get('baseline_equation', '—') }}</td></tr>
+        <tr><td>Biến dẫn động (Drivers)</td><td>{{ mv.get('drivers_text', '—') }}</td></tr>
+        <tr><td>CV(RMSE) / NMBE</td><td>{{ mv.get('cvrmse_pct', '—') }}% / {{ mv.get('nmbe_pct', '—') }}% ({{ mv.get('ashrae_status', '—') }})</td></tr>
+        <tr><td>Hệ số R² / R² hiệu chỉnh</td><td>{{ mv.get('r2', '—') }} / {{ mv.get('adjusted_r2', '—') }}</td></tr>
+        <tr><td>FSU_model / FSU_meter / FSU_total (mức tin cậy {{ mv.get('confidence_level_pct', '90') }}%)</td><td>{{ mv.get('fsu_model_pct', '—') }}% / {{ mv.get('fsu_meter_pct', '—') }}% / {{ mv.get('fsu_total_pct', '—') }}%</td></tr>
+        <tr><td>Cấp chính xác đồng hồ đo</td><td>±{{ mv.get('meter_accuracy_pct', '1.00') }}%</td></tr>
+        <tr><td>Tổng điều chỉnh phi thường lệ (NRA)</td><td>{{ mv.get('nra_total_kwh', '—') }} kWh</td></tr>
+      </tbody>
+    </table>
+    <h3>Bảng ghi nhận Điều chỉnh phi thường lệ (NRA)</h3>
+    {% if mv.get('nra_rows') %}
+      <table>
+        <thead><tr><th>Từ ngày</th><th>Đến ngày</th><th>Mức điều chỉnh (kWh/ngày)</th><th>Số ngày áp dụng</th><th>Lý do điều chỉnh</th></tr></thead>
+        <tbody>
+          {% for nra in mv.get('nra_rows', []) %}
+            <tr>
+              <td>{{ nra.start_date }}</td>
+              <td>{{ nra.end_date }}</td>
+              <td>{{ nra.delta_kwh_per_day }}</td>
+              <td>{{ nra.applied_days }}</td>
+              <td>{{ nra.reason }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p class="note-box">Không phát sinh điều chỉnh phi thường lệ (NRA) trong kỳ báo cáo.</p>
+    {% endif %}
+  </section>
+
+  {% for section in sections %}
+    {% if section.heading not in ('Hiện trạng Danh mục Thiết bị Chính (ISO 50002)', 'Kế hoạch hành động', 'Phụ lục Kế hoạch M&V (ISO 50015)') %}
+      <section>
+        <h2>{{ section.heading }}</h2>
+        {% for block in section.blocks %}
+          {% if block.kind == 'table' %}
+            <table><thead><tr>{% for header in block.headers %}<th>{{ header }}</th>{% endfor %}</tr></thead>
+              <tbody>{% for row in block.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+            </table>
+          {% elif block.kind == 'list' %}
+            <ul>{% for item in block["items"] %}<li>{{ item }}</li>{% endfor %}</ul>
+          {% else %}
+            <p class="text-block">{{ block.text }}</p>
+          {% endif %}
+        {% endfor %}
+      </section>
+    {% endif %}
   {% endfor %}
 </body>
 </html>

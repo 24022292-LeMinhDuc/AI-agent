@@ -1,6 +1,9 @@
 """Kiểm tra hợp đồng JSON, Pydantic, lời gọi công cụ và khai báo Gemini."""
 
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -13,9 +16,22 @@ from energy_baseline import BASELINE_DRIVERS, BASELINE_MODEL_TYPES
 from schemas import SCHEMAS, TOOL_MODELS, TOOLS, NonRoutineAdjustment
 from tools import FUEL_TYPES
 
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_app_imports_in_a_clean_process():
+    result = subprocess.run(
+        [sys.executable, "-c", "import app"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
 
 def test_registry_matches_sdk_and_existing_mapping_access():
-    assert len(TOOLS) == len(SCHEMAS) == len(TOOL_MODELS) == 12
+    assert len(TOOLS) == len(SCHEMAS) == len(TOOL_MODELS) == 14
     for declaration in TOOLS:
         name = declaration["name"]
         assert isinstance(declaration, types.FunctionDeclaration)
@@ -57,6 +73,10 @@ def test_all_parameters_have_descriptions_and_executable_examples():
         ("seu_analysis", {"threshold": True}),
         ("seu_analysis", {"threshold": 1.01}),
         ("energy_balance", {"fuel_type": None}),
+        ("analyze_equipment_utilization", {"category": "pump"}),
+        ("analyze_equipment_utilization", {"asset_code": "   "}),
+        ("retrofit_isolation_mv", {"option": "option_a"}),
+        ("retrofit_isolation_mv", {"option": "option_b", "energy_col": "kwh_chiller"}),
         ("audit_overview", {"scope_id": "other"}),
         ("math_eval", {"expression": "unknown + 2"}),
     ],

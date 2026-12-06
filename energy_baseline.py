@@ -13,7 +13,11 @@ import numpy as np
 import pandas as pd
 from scipy.stats import t
 
-from project_config import config_number, load_project_config
+from project_config import (
+    DEFAULT_METER_ACCURACY_PCT,
+    config_number,
+    load_project_config,
+)
 from tools import finite_readings, reporting_timestamps, resolve_measurement_rows
 
 BASELINE_DRIVER_LABELS = {
@@ -472,9 +476,9 @@ def _ashrae_check(
 
 def _uncertainty(
     sample: pd.DataFrame, fit: _Fit, summary: dict[str, float | None], reporting_rows: int,
-    confidence: float, schedule: _Sampling,
+    confidence: float, schedule: _Sampling, meter_accuracy_pct: float = DEFAULT_METER_ACCURACY_PCT,
 ) -> dict[str, Any]:
-    """Ước lượng bất định mô hình theo ASHRAE 14-2023 Phụ lục B, B-27 và B-30–B-33."""
+    """Ước lượng bất định mô hình theo ASHRAE 14-2023 Phụ lục B và gộp sai số đồng hồ đo."""
     adjacent = sample.index[1:] - sample.index[:-1] == schedule.durations(sample.index[:-1])
     before, after = fit.residual[:-1][adjacent], fit.residual[1:][adjacent]
     mean_y = float(sample["actual_kwh"].mean())
@@ -490,28 +494,68 @@ def _uncertainty(
     savings = summary["savings_kwh"]
     expected = summary["expected_kwh"]
     actual = summary["actual_kwh"]
+    meter_acc = float(meter_accuracy_pct)
     result: dict[str, Any] = {
         "rho": rho, "n_effective": n_effective, "degrees_of_freedom": dof,
         "reporting_observations": reporting_rows, "confidence_level": confidence,
-        "fsu_90_pct": None, "fsu_95_pct": None, "confidence_interval_kwh": None,
+        "meter_accuracy_pct": meter_acc,
+        "fsu_90_pct": None, "fsu_95_pct": None,
+        "fsu_model_90_pct": None, "fsu_model_95_pct": None,
+        "fsu_model_pct": None, "fsu_meter_pct": None,
+        "fsu_total_90_pct": None, "fsu_total_95_pct": None, "fsu_total_pct": None,
+        "confidence_interval_kwh": None, "total_confidence_interval_kwh": None,
     }
     if dof <= 0 or expected is None or expected <= 0 or actual is None or savings is None or mean_y <= 0:
         return result
+
+    tol = 32 * np.finfo(float).eps * max(expected, actual)
+    has_nonzero_savings = abs(savings) > tol
+    u_meter_kwh = (meter_acc / 100.0) * sqrt(expected**2 + actual**2)
+    fsu_meter: float | None = None
+    if has_nonzero_savings and isfinite(u_meter_kwh):
+        candidate_meter = 100.0 * (u_meter_kwh / abs(savings))
+        if isfinite(candidate_meter):
+            fsu_meter = candidate_meter
+            result["fsu_meter_pct"] = fsu_meter
+
     mse = fit.sse / dof
     factor = 1.26 * ((expected / reporting_rows) / mean_y) * sqrt(
         mse * (1 + 2 / n_effective) * reporting_rows
     )
-    for level, key in ((0.90, "fsu_90_pct"), (0.95, "fsu_95_pct"), (confidence, "confidence_interval_kwh")):
+    for level, model_key, legacy_key, total_key in (
+        (0.90, "fsu_model_90_pct", "fsu_90_pct", "fsu_total_90_pct"),
+        (0.95, "fsu_model_95_pct", "fsu_95_pct", "fsu_total_95_pct"),
+    ):
         uncertainty = float(t.ppf((1 + level) / 2, dof)) * factor
-        if not isfinite(uncertainty):
+        if not isfinite(uncertainty) or not has_nonzero_savings:
             continue
-        if key == "confidence_interval_kwh":
-            lower, upper = savings - uncertainty, savings + uncertainty
-            if isfinite(lower) and isfinite(upper):
-                result[key] = {"lower": lower, "upper": upper}
-        elif abs(savings) > 32 * np.finfo(float).eps * max(expected, actual):
-            fsu = 100 * (uncertainty / abs(savings))
-            result[key] = fsu if isfinite(fsu) else None
+        fsu_model = 100.0 * (uncertainty / abs(savings))
+        if isfinite(fsu_model):
+            result[legacy_key] = fsu_model
+            result[model_key] = fsu_model
+            if fsu_meter is not None:
+                fsu_total = sqrt(fsu_model**2 + fsu_meter**2)
+                if isfinite(fsu_total):
+                    result[total_key] = fsu_total
+
+    uncertainty_conf = float(t.ppf((1 + confidence) / 2, dof)) * factor
+    if isfinite(uncertainty_conf):
+        lower, upper = savings - uncertainty_conf, savings + uncertainty_conf
+        if isfinite(lower) and isfinite(upper):
+            result["confidence_interval_kwh"] = {"lower": lower, "upper": upper}
+        total_uncertainty = sqrt(uncertainty_conf**2 + u_meter_kwh**2)
+        if isfinite(total_uncertainty):
+            t_lower, t_upper = savings - total_uncertainty, savings + total_uncertainty
+            if isfinite(t_lower) and isfinite(t_upper):
+                result["total_confidence_interval_kwh"] = {"lower": t_lower, "upper": t_upper}
+        if has_nonzero_savings:
+            fsu_model_conf = 100.0 * (uncertainty_conf / abs(savings))
+            if isfinite(fsu_model_conf):
+                result["fsu_model_pct"] = fsu_model_conf
+                if fsu_meter is not None:
+                    fsu_total_conf = sqrt(fsu_model_conf**2 + fsu_meter**2)
+                    if isfinite(fsu_total_conf):
+                        result["fsu_total_pct"] = fsu_total_conf
     return result
 
 
@@ -627,6 +671,7 @@ def normalized_baseline(
     granularity: str = "daily",
     hdd_base_temp_c: float = DEFAULT_HDD_BASE_TEMP_C,
     mv_standards: Mapping[str, Any] | None = None,
+    meter_accuracy_pct: float | None = None,
     project_id: str | None = None,
 ) -> dict[str, Any]:
     """So sánh điện từng khoảng đo với đường cơ sở chuẩn hóa tại điều kiện kỳ báo cáo."""
@@ -634,6 +679,13 @@ def normalized_baseline(
         project_config = load_project_config(project_id)
         hdd_base_temp_c = project_config.get("hdd_base_temp_c", hdd_base_temp_c)
         mv_standards = project_config.get("mv_standards", mv_standards)
+        if meter_accuracy_pct is None:
+            meter_accuracy_pct = project_config.get("meter_accuracy_pct", DEFAULT_METER_ACCURACY_PCT)
+    if meter_accuracy_pct is None:
+        meter_accuracy_pct = DEFAULT_METER_ACCURACY_PCT
+    meter_accuracy_val = config_number(meter_accuracy_pct, "meter_accuracy_pct")
+    if not 0.0 <= meter_accuracy_val <= 20.0:
+        raise ValueError("Cấu hình 'meter_accuracy_pct' phải từ 0 đến 20 (%).")
     baseline_period = _period_dates(baseline_start, baseline_end)
     reporting_period = _period_dates(reporting_start, reporting_end)
     if baseline_period[1] >= reporting_period[0]:
@@ -763,7 +815,15 @@ def normalized_baseline(
             "nra_total_kwh": fsum(measured["nra_kwh"]),
         })
     summary = _totals(paired)
-    uncertainty = _uncertainty(baseline_sample, fit, summary, len(paired), limits["confidence_level"], schedule)
+    uncertainty = _uncertainty(
+        baseline_sample,
+        fit,
+        summary,
+        len(paired),
+        limits["confidence_level"],
+        schedule,
+        meter_accuracy_pct=meter_accuracy_val,
+    )
     fsu_90 = uncertainty["fsu_90_pct"]
     savings_kwh = summary["savings_kwh"]
     significant_savings = (
@@ -836,7 +896,7 @@ def normalized_baseline(
              "shift": "NRA được phân bổ theo số giờ của mỗi ca đủ dữ liệu giao với ngày áp dụng."
              }.get(granularity, "NRA có dấu, cộng dồn khi trùng ngày và áp dụng trên các ngày báo cáo đủ dữ liệu."),
             (f"FSU theo {unit} phản ánh bất định mô hình. Điểm gãy được giữ cố định khi tính FSU. "
-             "Sai số công tơ và bất định của NRA cần được đánh giá trong kế hoạch M&V."),
+             "FSU tổng hợp kết hợp bất định mô hình và sai số cấp chính xác đồng hồ đo theo quy tắc bình phương tổng."),
             "Kỳ cơ sở cần đại diện cho các chế độ vận hành và mùa liên quan.",
             ("Kết quả phản ánh chênh lệch theo mô hình. Cần đánh giá thay đổi vận hành và "
              "ranh giới đo để xác nhận tiết kiệm của một giải pháp."),

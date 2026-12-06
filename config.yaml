@@ -17,7 +17,10 @@ cdd_base_temp_c: 24  # Điểm cân bằng làm mát của bộ sinh mẫu nhà 
 hdd_base_temp_c: 18  # Nhiệt độ tham chiếu sưởi của mô hình mẫu (°C)
 seu_threshold: 0.8  # Chọn các phụ tải đến khi đạt 80% năng lượng tích lũy
 
-# Ngưỡng kiểm tra mô hình của dự án. Ngưỡng ngày do dự án chọn.
+# Ngưỡng kiểm tra mô hình và tùy chọn M&V của dự án.
+mv_option: option_c
+meter_accuracy_pct: 1.0
+stipulated_hours_yr: null
 mv_standards:
   hourly:
     max_cv_rmse_pct: 30.0
